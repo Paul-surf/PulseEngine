@@ -1,0 +1,27 @@
+package com.pulseengine.heartmonitor.bluetooth.util
+
+import java.util.UUID
+
+object BleUuids {
+    // Standard SIG Services
+    val HEART_RATE_SERVICE: UUID = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb")
+    val PULSE_OXIMETER_SERVICE: UUID = UUID.fromString("00001822-0000-1000-8000-00805f9b34fb")
+    val BATTERY_SERVICE: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
+    val DEVICE_INFO_SERVICE: UUID = UUID.fromString("0000180a-0000-1000-8000-00805f9b34fb")
+
+    // Standard SIG Characteristics
+    val HEART_RATE_MEASUREMENT: UUID = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb")
+    val PLX_SPOT_CHECK_MEASUREMENT: UUID = UUID.fromString("00002a5e-0000-1000-8000-00805f9b34fb")
+    val PLX_CONTINUOUS_MEASUREMENT: UUID = UUID.fromString("00002a5f-0000-1000-8000-00805f9b34fb")
+    val BATTERY_LEVEL: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
+    val MANUFACTURER_NAME: UUID = UUID.fromString("00002a29-0000-1000-8000-00805f9b34fb")
+    val MODEL_NUMBER: UUID = UUID.fromString("00002a24-0000-1000-8000-00805f9b34fb")
+
+    // CCCD
+    val CLIENT_CHARACTERISTIC_CONFIG: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+    // Proprietary ChoiceMMed / Medisana
+    val CHOICEMMED_SERVICE: UUID = UUID.fromString("0000fee8-0000-1000-8000-00805f9b34fb")
+    val CHOICEMMED_DATA_NOTIFY: UUID = UUID.fromString("003784cf-f7e3-55b4-6c4c-9fd140100a16")
+    val CHOICEMMED_DATA_WRITE: UUID = UUID.fromString("013784cf-f7e3-55b4-6c4c-9fd140100a16")
+}

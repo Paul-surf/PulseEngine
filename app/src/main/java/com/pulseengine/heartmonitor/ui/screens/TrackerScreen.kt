@@ -1470,66 +1470,6 @@ fun StaticApneaActiveScreen(
     }
 }
 
-class LShapedNavbarShape(
-    val navbarHeight: Dp,
-    val columnWidth: Dp,
-    val cornerRadius: Dp
-) : Shape {
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density
-    ): Outline {
-        val path = Path().apply {
-            val cR = with(density) { cornerRadius.toPx() }
-            val nH = with(density) { navbarHeight.toPx() }
-            val cW = with(density) { columnWidth.toPx() }
-            val w = size.width
-            val h = size.height
-
-            moveTo(cR, 0f)
-            lineTo(w - cR, 0f)
-            arcTo(
-                rect = Rect(w - 2 * cR, 0f, w, 2 * cR),
-                startAngleDegrees = -90f,
-                sweepAngleDegrees = 90f,
-                forceMoveTo = false
-            )
-            lineTo(w, nH - cR)
-            arcTo(
-                rect = Rect(w - 2 * cR, nH - 2 * cR, w, nH),
-                startAngleDegrees = 0f,
-                sweepAngleDegrees = 90f,
-                forceMoveTo = false
-            )
-            lineTo(cW, nH)
-            lineTo(cW, h - cR)
-            arcTo(
-                rect = Rect(cW - 2 * cR, h - 2 * cR, cW, h),
-                startAngleDegrees = 0f,
-                sweepAngleDegrees = 90f,
-                forceMoveTo = false
-            )
-            lineTo(cR, h)
-            arcTo(
-                rect = Rect(0f, h - 2 * cR, 2 * cR, h),
-                startAngleDegrees = 90f,
-                sweepAngleDegrees = 90f,
-                forceMoveTo = false
-            )
-            lineTo(0f, cR)
-            arcTo(
-                rect = Rect(0f, 0f, 2 * cR, 2 * cR),
-                startAngleDegrees = 180f,
-                sweepAngleDegrees = 90f,
-                forceMoveTo = false
-            )
-            close()
-        }
-        return Outline.Generic(path)
-    }
-}
-
 @Composable
 fun SegmentedToggle(selectedType: ExerciseType, onTypeSelected: (ExerciseType) -> Unit) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1553,75 +1493,67 @@ fun SegmentedToggle(selectedType: ExerciseType, onTypeSelected: (ExerciseType) -
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val thumbWidth = maxWidth / 3
-            val menuSegmentActive = selectedFromMenu || menuExpanded
             val offset by animateDpAsState(
                 targetValue = when {
-                    menuExpanded -> (-4).dp
-                    selectedFromMenu -> 0.dp
+                    selectedFromMenu || menuExpanded -> 0.dp
                     selectedType == ExerciseType.STANDARD -> thumbWidth
                     else -> thumbWidth * 2
                 },
                 animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
                 label = "thumbOffset"
             )
-            val menuThumbWidth = thumbWidth + if (menuExpanded) 8.dp else 0.dp
-            val menuRollProgress by animateFloatAsState(
-                targetValue = if (menuExpanded) 1f else 0f,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                label = "menuRollProgress"
-            )
-            val menuAlpha by animateFloatAsState(
-                targetValue = if (menuExpanded) 1f else 0f,
-                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                label = "menuAlpha"
-            )
 
-            // When closed, render normal navbar pill
-            if (!menuExpanded) {
+            // Main Navbar Segmented Pill
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(DarkSurface, RoundedCornerShape(28.dp))
+                    .padding(4.dp)
+            ) {
+                // Selection indicator
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(DarkSurface, RoundedCornerShape(28.dp))
-                        .padding(4.dp)
-                ) {
-                    // Selection indicator
-                    Box(
-                        modifier = Modifier
-                            .offset(x = offset)
-                            .width(thumbWidth)
-                            .fillMaxHeight()
-                            .background(PureWhite, RoundedCornerShape(24.dp))
+                        .offset(x = offset)
+                        .width(thumbWidth)
+                        .fillMaxHeight()
+                        .background(PureWhite, RoundedCornerShape(24.dp))
+                )
+                Row(modifier = Modifier.fillMaxSize()) {
+                    ToggleOption(
+                        modifier = Modifier.weight(1f),
+                        text = menuLabel,
+                        icon = Icons.Filled.Menu,
+                        iconDescription = "More exercise types",
+                        selected = selectedFromMenu || menuExpanded,
+                        onClick = { menuExpanded = !menuExpanded }
                     )
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        ToggleOption(
-                            modifier = Modifier.weight(1f),
-                            text = menuLabel,
-                            icon = Icons.Filled.Menu,
-                            iconDescription = "More exercise types",
-                            selected = selectedFromMenu,
-                            onClick = { menuExpanded = true }
-                        )
-                        ToggleOption(
-                            modifier = Modifier.weight(1f),
-                            text = "Standard",
-                            icon = Icons.Filled.FitnessCenter,
-                            selected = selectedType == ExerciseType.STANDARD,
-                            onClick = { onTypeSelected(ExerciseType.STANDARD) }
-                        )
-                        ToggleOption(
-                            modifier = Modifier.weight(1f),
-                            text = "STA",
-                            icon = Icons.Filled.Timer,
-                            selected = selectedType == ExerciseType.STA,
-                            onClick = { onTypeSelected(ExerciseType.STA) }
-                        )
-                    }
+                    ToggleOption(
+                        modifier = Modifier.weight(1f),
+                        text = "Standard",
+                        icon = Icons.Filled.FitnessCenter,
+                        selected = selectedType == ExerciseType.STANDARD && !menuExpanded,
+                        onClick = {
+                            menuExpanded = false
+                            onTypeSelected(ExerciseType.STANDARD)
+                        }
+                    )
+                    ToggleOption(
+                        modifier = Modifier.weight(1f),
+                        text = "STA",
+                        icon = Icons.Filled.Timer,
+                        selected = selectedType == ExerciseType.STA && !menuExpanded,
+                        onClick = {
+                            menuExpanded = false
+                            onTypeSelected(ExerciseType.STA)
+                        }
+                    )
                 }
-            } else {
-                // Placeholder in layout when expanded
-                Box(modifier = Modifier.fillMaxSize())
+            }
 
-                val menuPositionProvider = remember {
+            // Dropdown Menu (Appears immediately without animation, borders, or glow)
+            if (menuExpanded) {
+                val density = LocalDensity.current
+                val popupPositionProvider = remember(density) {
                     object : PopupPositionProvider {
                         override fun calculatePosition(
                             anchorBounds: IntRect,
@@ -1631,114 +1563,71 @@ fun SegmentedToggle(selectedType: ExerciseType, onTypeSelected: (ExerciseType) -
                         ): IntOffset {
                             return IntOffset(
                                 x = anchorBounds.left,
-                                y = anchorBounds.top
+                                y = anchorBounds.bottom + with(density) { 6.dp.roundToPx() }
                             )
                         }
                     }
                 }
 
                 Popup(
-                    popupPositionProvider = menuPositionProvider,
+                    popupPositionProvider = popupPositionProvider,
                     onDismissRequest = { menuExpanded = false },
-                    properties = PopupProperties(focusable = false)
+                    properties = PopupProperties(focusable = true)
                 ) {
-                    val lShape = remember { LShapedNavbarShape(navbarHeight = 56.dp, columnWidth = thumbWidth, cornerRadius = 28.dp) }
-                    
-                    Box(
-                        modifier = Modifier
-                            .width(maxWidth)
-                            .graphicsLayer {
-                                scaleY = menuRollProgress
-                                alpha = menuAlpha
-                                transformOrigin = TransformOrigin(0f, 0f)
-                            }
-                            .clip(lShape)
-                            .background(DarkSurface)
-                            .silverGlow()
-                            .border(1.dp, PureWhite.copy(alpha = 0.8f), lShape)
-                            .padding(4.dp)
+                    Surface(
+                        modifier = Modifier.width(thumbWidth),
+                        shape = RoundedCornerShape(16.dp),
+                        color = DarkSurface,
+                        shadowElevation = 8.dp
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            // Navbar header row (56.dp total with 4dp padding)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                            ) {
-                                // Selection indicator under menu button with flat bottom
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            listOf(
+                                ExerciseType.CO2 to "CO₂",
+                                ExerciseType.O2 to "O₂",
+                                ExerciseType.SLEEP to "Sleep",
+                                ExerciseType.DIVE to "Dive"
+                            ).forEach { (type, label) ->
+                                val isSelected = selectedType == type
                                 Box(
                                     modifier = Modifier
-                                        .offset(x = 0.dp)
-                                        .width(thumbWidth)
-                                        .fillMaxHeight()
-                                        .background(PureWhite, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp))
-                                )
-                                Row(modifier = Modifier.fillMaxSize()) {
-                                    ToggleOption(
-                                        modifier = Modifier.weight(1f),
-                                        text = menuLabel,
-                                        icon = Icons.Filled.Menu,
-                                        iconDescription = "More exercise types",
-                                        selected = true,
-                                        onClick = { menuExpanded = false }
-                                    )
-                                    ToggleOption(
-                                        modifier = Modifier.weight(1f),
-                                        text = "Standard",
-                                        icon = Icons.Filled.FitnessCenter,
-                                        selected = false,
-                                        onClick = {
-                                            onTypeSelected(ExerciseType.STANDARD)
+                                        .fillMaxWidth()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
+                                            onTypeSelected(type)
                                             menuExpanded = false
                                         }
-                                    )
-                                    ToggleOption(
-                                        modifier = Modifier.weight(1f),
-                                        text = "STA",
-                                        icon = Icons.Filled.Timer,
-                                        selected = false,
-                                        onClick = {
-                                            onTypeSelected(ExerciseType.STA)
-                                            menuExpanded = false
+                                        .background(
+                                            if (isSelected) PureWhite.copy(alpha = 0.08f) else Color.Transparent
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (isSelected) RedAccent else PureWhite,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 15.sp
+                                        )
+                                        if (isSelected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .background(RedAccent, CircleShape)
+                                            )
                                         }
-                                    )
+                                    }
                                 }
-                            }
-
-                            // Dropdown items column underneath the first tab (thumbWidth)
-                            Column(
-                                modifier = Modifier
-                                    .width(thumbWidth)
-                                    .padding(top = 4.dp, bottom = 4.dp)
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("CO₂", fontWeight = FontWeight.Bold) },
-                                    onClick = {
-                                        onTypeSelected(ExerciseType.CO2)
-                                        menuExpanded = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("O₂", fontWeight = FontWeight.Bold) },
-                                    onClick = {
-                                        onTypeSelected(ExerciseType.O2)
-                                        menuExpanded = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Sleep", fontWeight = FontWeight.Bold) },
-                                    onClick = {
-                                        onTypeSelected(ExerciseType.SLEEP)
-                                        menuExpanded = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Dive", fontWeight = FontWeight.Bold) },
-                                    onClick = {
-                                        onTypeSelected(ExerciseType.DIVE)
-                                        menuExpanded = false
-                                    }
-                                )
                             }
                         }
                     }

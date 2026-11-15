@@ -2,11 +2,13 @@ package com.pulseengine.heartmonitor.ui.screens
 
 import android.content.Intent
 import android.os.Build
+import android.media.ToneGenerator
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,11 +24,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -34,6 +39,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.toArgb
@@ -46,13 +52,33 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import java.util.Locale
 import com.pulseengine.heartmonitor.data.ExerciseType
 import com.pulseengine.heartmonitor.ui.ExerciseViewModel
 import com.pulseengine.heartmonitor.ui.BleViewModel
+import com.pulseengine.heartmonitor.ui.AudioCue
+import com.pulseengine.heartmonitor.ui.ExerciseAudioCuePlayer
+import com.pulseengine.heartmonitor.ui.ExerciseSettings
+import com.pulseengine.heartmonitor.ui.ExerciseSettingsStore
+import com.pulseengine.heartmonitor.ui.activeBreathHoldElapsedSeconds
+import com.pulseengine.heartmonitor.ui.breathUpCountdownAnnouncement
+import com.pulseengine.heartmonitor.ui.isTimeStampDue
+import com.pulseengine.heartmonitor.ui.spokenDuration
 import com.pulseengine.heartmonitor.ui.theme.*
 import com.pulseengine.heartmonitor.service.TrackingService
 import com.pulseengine.heartmonitor.bluetooth.model.*
@@ -60,6 +86,10 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 import com.pulseengine.heartmonitor.ui.ExerciseState
+import com.pulseengine.heartmonitor.ui.ApneaTablePhase
+import com.pulseengine.heartmonitor.ui.Co2Difficulty
+import com.pulseengine.heartmonitor.ui.apneaTableRecoveryDurationSeconds
+import com.pulseengine.heartmonitor.ui.recoveryCountdownAnnouncement
 
 fun getPulseZone(bpm: Int): String {
     return when {
@@ -75,23 +105,59 @@ fun getPulseZone(bpm: Int): String {
 }
 
 @Composable
-fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewModel? = null) {
+fun TrackerScreen(
+    viewModel: ExerciseViewModel? = null,
+    bleViewModel: BleViewModel? = null,
+    settingsStore: ExerciseSettingsStore? = null
+) {
     val state by viewModel?.exerciseState?.collectAsState(initial = ExerciseState.IDLE) ?: remember { mutableStateOf(ExerciseState.IDLE) }
     val timeElapsed by viewModel?.timeElapsed?.collectAsState(initial = 0L) ?: remember { mutableStateOf(0L) }
+    val staBreathHoldElapsed by viewModel?.staBreathHoldElapsed?.collectAsState(initial = 0L) ?: remember { mutableStateOf(0L) }
+    val staBreathHoldActive by viewModel?.staBreathHoldActive?.collectAsState(initial = false) ?: remember { mutableStateOf(false) }
+    val staRecoveryElapsed by viewModel?.staRecoveryElapsed?.collectAsState(initial = 0L) ?: remember { mutableStateOf(0L) }
+    val staRecoveryActive by viewModel?.staRecoveryActive?.collectAsState(initial = false) ?: remember { mutableStateOf(false) }
+    val apneaTableRound by viewModel?.apneaTableRound?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
+    val apneaTablePhase by viewModel?.apneaTablePhase?.collectAsState(initial = ApneaTablePhase.IDLE) ?: remember { mutableStateOf(ApneaTablePhase.IDLE) }
+    val apneaTableCountdownRemaining by viewModel?.apneaTableCountdownRemaining?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
+    val apneaTableHoldSetting by viewModel?.apneaTableBreathHoldSeconds?.collectAsState(initial = 60L) ?: remember { mutableStateOf(60L) }
+    val apneaTableBreathUpSetting by viewModel?.apneaTableBreathUpSeconds?.collectAsState(initial = 120L) ?: remember { mutableStateOf(120L) }
+    val o2RecoverySetting by viewModel?.o2RecoverySeconds?.collectAsState(initial = 120L) ?: remember { mutableStateOf(120L) }
+    val co2DifficultySetting by viewModel?.co2Difficulty?.collectAsState(initial = Co2Difficulty.NORMAL) ?: remember { mutableStateOf(Co2Difficulty.NORMAL) }
+    val countdownRemaining by viewModel?.countdownRemaining?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
     val currentHeartRate by bleViewModel?.currentHeartRate?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
     val currentSpO2 by bleViewModel?.currentSpO2?.collectAsState(initial = null) ?: remember { mutableStateOf(null) }
     val exerciseName by viewModel?.exerciseName?.collectAsState(initial = "") ?: remember { mutableStateOf("") }
     val effortScale by viewModel?.effortScale?.collectAsState(initial = 5f) ?: remember { mutableStateOf(5f) }
     val selectedType by viewModel?.selectedType?.collectAsState(initial = ExerciseType.STANDARD) ?: remember { mutableStateOf(ExerciseType.STANDARD) }
+    val settingsByExerciseType by settingsStore?.settings?.collectAsState()
+        ?: remember { mutableStateOf(emptyMap<ExerciseType, ExerciseSettings>()) }
+    val exerciseSettings = settingsByExerciseType[selectedType] ?: ExerciseSettings()
     
     val breathUpTimer by viewModel?.breathUpTimer?.collectAsState(initial = 0L) ?: remember { mutableStateOf(0L) }
     val breathUpSetting by viewModel?.breathUpSettingSeconds?.collectAsState(initial = 120L) ?: remember { mutableStateOf(120L) }
+    val staBreathHoldStartPromptVisible by viewModel?.staBreathHoldStartPromptVisible?.collectAsState(initial = false) ?: remember { mutableStateOf(false) }
+    val staBreathHoldStopVisible by viewModel?.staBreathHoldStopVisible?.collectAsState(initial = false) ?: remember { mutableStateOf(false) }
+    val diveAwaitingPushOff by viewModel?.diveAwaitingPushOff?.collectAsState(initial = false) ?: remember { mutableStateOf(false) }
+    val diveLastSplitDurationSeconds by viewModel?.diveLastSplitDurationSeconds?.collectAsState(initial = null) ?: remember { mutableStateOf<Double?>(null) }
+    val diveEstimatedSpeed by viewModel?.diveEstimatedSpeedMetersPerSecond?.collectAsState(initial = null) ?: remember { mutableStateOf<Double?>(null) }
+    val diveTotalAverageSpeed by viewModel?.diveTotalAverageSpeedMetersPerSecond?.collectAsState(initial = null) ?: remember { mutableStateOf<Double?>(null) }
+    val diveLastWallRotationSeconds by viewModel?.diveLastWallRotationSeconds?.collectAsState(initial = null) ?: remember { mutableStateOf<Double?>(null) }
+    val diveLengthMeters by viewModel?.diveLengthMeters?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
+    val divePoolLengthMeters by viewModel?.divePoolLengthMeters?.collectAsState(initial = 25) ?: remember { mutableStateOf(25) }
+    val estimatedDiveLengthMeters by viewModel?.estimatedDiveLengthMeters?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
+    var diveLengthInput by remember(diveLengthMeters) { mutableStateOf(diveLengthMeters.toString()) }
 
     val totalWorkouts by viewModel?.totalWorkouts?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
     val avgHr by viewModel?.avgHr?.collectAsState(initial = 0) ?: remember { mutableStateOf(0) }
     val avgEffort by viewModel?.avgEffort?.collectAsState(initial = 0f) ?: remember { mutableStateOf(0f) }
     val avgLengthSeconds by viewModel?.avgLengthSeconds?.collectAsState(initial = 0L) ?: remember { mutableStateOf(0L) }
     val avgLengthMinutes = avgLengthSeconds / 60
+    val averageDiveSwimSpeed by viewModel?.averageDiveSwimSpeedMetersPerSecond?.collectAsState(initial = null)
+        ?: remember { mutableStateOf<Double?>(null) }
+    val averageDiveWallRotation by viewModel?.averageDiveWallRotationSeconds?.collectAsState(initial = null)
+        ?: remember { mutableStateOf<Double?>(null) }
+    val averageDiveLength by viewModel?.averageDiveLengthMeters?.collectAsState(initial = null)
+        ?: remember { mutableStateOf<Double?>(null) }
 
     val connectionState by bleViewModel?.connectionState?.collectAsState(initial = BleConnectionState.DISCONNECTED) ?: remember { mutableStateOf(BleConnectionState.DISCONNECTED) }
     val deviceMetrics by bleViewModel?.deviceMetrics?.collectAsState(initial = DeviceMetrics()) ?: remember { mutableStateOf(DeviceMetrics()) }
@@ -108,9 +174,15 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
 
     val context = LocalContext.current
     val view = LocalView.current
+    val audioCuePlayer = remember(context) { ExerciseAudioCuePlayer(context.applicationContext) }
+    val latestExerciseSettings by rememberUpdatedState(exerciseSettings)
+
+    DisposableEffect(audioCuePlayer) {
+        onDispose { audioCuePlayer.release() }
+    }
 
     DisposableEffect(state) {
-        val shouldKeepScreenOn = state == ExerciseState.RUNNING || state == ExerciseState.BREATH_UP
+        val shouldKeepScreenOn = state == ExerciseState.RUNNING || state == ExerciseState.BREATH_UP || state == ExerciseState.COUNTDOWN
         view.keepScreenOn = shouldKeepScreenOn
         onDispose {
             view.keepScreenOn = false
@@ -121,8 +193,15 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
         viewModel?.addHeartRate(currentHeartRate)
     }
 
-    LaunchedEffect(currentSpO2) {
-        currentSpO2?.let { viewModel?.addSpO2(it) }
+    LaunchedEffect(state, currentSpO2) {
+        if (state == ExerciseState.RUNNING) currentSpO2?.let { viewModel?.addSpO2(it) }
+    }
+
+    LaunchedEffect(state, selectedType, staBreathHoldStartPromptVisible, staBreathHoldStopVisible) {
+        if (state == ExerciseState.RUNNING && selectedType == ExerciseType.STA) {
+            viewModel?.addHeartRate(currentHeartRate)
+            currentSpO2?.let { viewModel?.addSpO2(it) }
+        }
     }
 
     LaunchedEffect(state) {
@@ -137,6 +216,160 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
         } else if (state == ExerciseState.FINISHED || state == ExerciseState.IDLE) {
             intent.action = TrackingService.ACTION_STOP
             context.startService(intent)
+        }
+    }
+
+    LaunchedEffect(state, countdownRemaining, timeElapsed) {
+        val audioSettings = latestExerciseSettings
+        when {
+            state == ExerciseState.COUNTDOWN &&
+                countdownRemaining > 0 &&
+                AudioCue.COUNTDOWN in audioSettings.enabledAudioCues -> {
+                audioCuePlayer.play(
+                    audioSettings.countdownAudioMode,
+                    audioSettings.voiceProfile,
+                    countdownRemaining.toString(),
+                    ToneGenerator.TONE_PROP_BEEP
+                )
+            }
+            state == ExerciseState.RUNNING &&
+                timeElapsed == 0L &&
+                selectedType !in setOf(ExerciseType.CO2, ExerciseType.O2) &&
+                AudioCue.SESSION_START in audioSettings.enabledAudioCues -> {
+                audioCuePlayer.play(
+                    audioSettings.countdownAudioMode,
+                    audioSettings.voiceProfile,
+                    if (selectedType == ExerciseType.STA) "Start breath hold" else "Start",
+                    ToneGenerator.TONE_PROP_ACK
+                )
+            }
+            state == ExerciseState.RUNNING &&
+                selectedType !in setOf(ExerciseType.STA, ExerciseType.CO2, ExerciseType.O2) &&
+                timeElapsed > 0L &&
+                isTimeStampDue(timeElapsed, audioSettings.timeStampRules) &&
+                AudioCue.TIME_MILESTONE in audioSettings.enabledAudioCues -> {
+                audioCuePlayer.play(
+                    audioSettings.countdownAudioMode,
+                    audioSettings.voiceProfile,
+                    spokenDuration(timeElapsed),
+                    ToneGenerator.TONE_PROP_BEEP
+                )
+            }
+            state == ExerciseState.FINISHED &&
+                AudioCue.SESSION_END in audioSettings.enabledAudioCues -> {
+                audioCuePlayer.play(
+                    audioSettings.countdownAudioMode,
+                    audioSettings.voiceProfile,
+                    "Session complete",
+                    ToneGenerator.TONE_PROP_NACK
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(state, selectedType, staBreathHoldActive, staBreathHoldElapsed, apneaTablePhase, exerciseSettings) {
+        val audioSettings = latestExerciseSettings
+        val activeHoldElapsed = activeBreathHoldElapsedSeconds(
+            type = selectedType,
+            state = state,
+            staBreathHoldActive = staBreathHoldActive,
+            staBreathHoldElapsedSeconds = staBreathHoldElapsed,
+            apneaTablePhase = apneaTablePhase,
+            apneaTableBreathHoldElapsedSeconds = staBreathHoldElapsed
+        ) ?: return@LaunchedEffect
+        if (activeHoldElapsed > 0L &&
+            isTimeStampDue(activeHoldElapsed, audioSettings.timeStampRules) &&
+            AudioCue.TIME_MILESTONE in audioSettings.enabledAudioCues
+        ) {
+            audioCuePlayer.play(
+                audioSettings.countdownAudioMode,
+                audioSettings.voiceProfile,
+                spokenDuration(activeHoldElapsed),
+                ToneGenerator.TONE_PROP_BEEP
+            )
+        }
+    }
+
+    LaunchedEffect(state, breathUpTimer) {
+        if (state != ExerciseState.BREATH_UP) return@LaunchedEffect
+        val audioSettings = latestExerciseSettings
+        val configuredBreathUpSeconds = if (selectedType == ExerciseType.STA) breathUpSetting else apneaTableBreathUpSetting
+        val announcement = breathUpCountdownAnnouncement(
+            configuredBreathUpSeconds,
+            breathUpTimer,
+            exerciseSettings.breathUpPrefixSeconds
+        )
+        if (announcement != null && AudioCue.COUNTDOWN in audioSettings.enabledAudioCues) {
+            audioCuePlayer.play(
+                audioSettings.countdownAudioMode,
+                audioSettings.voiceProfile,
+                announcement,
+                if (breathUpTimer in 1L..5L) ToneGenerator.TONE_PROP_BEEP else ToneGenerator.TONE_PROP_ACK
+            )
+        }
+    }
+
+    LaunchedEffect(state, selectedType, apneaTablePhase, apneaTableRound, staRecoveryElapsed, exerciseSettings) {
+        if (state != ExerciseState.RUNNING || selectedType !in setOf(ExerciseType.CO2, ExerciseType.O2)) return@LaunchedEffect
+        val audioSettings = latestExerciseSettings
+        val recoveryDurationSeconds = apneaTableRecoveryDurationSeconds(
+            type = selectedType,
+            round = apneaTableRound,
+            o2RecoverySeconds = o2RecoverySetting,
+            co2Difficulty = co2DifficultySetting
+        )
+        if (apneaTablePhase == ApneaTablePhase.RECOVERY) {
+            val announcement = recoveryDurationSeconds?.let {
+                recoveryCountdownAnnouncement(it, staRecoveryElapsed, audioSettings.recoveryPrefixSeconds)
+            } ?: return@LaunchedEffect
+            if (AudioCue.COUNTDOWN in audioSettings.enabledAudioCues) {
+                audioCuePlayer.play(
+                    audioSettings.countdownAudioMode,
+                    audioSettings.voiceProfile,
+                    announcement,
+                    if (staRecoveryElapsed == 0L) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_BEEP
+                )
+            }
+            return@LaunchedEffect
+        }
+        if (apneaTablePhase == ApneaTablePhase.BREATH_HOLD &&
+            AudioCue.SESSION_START in audioSettings.enabledAudioCues
+        ) {
+            audioCuePlayer.play(
+                audioSettings.countdownAudioMode,
+                audioSettings.voiceProfile,
+                "Start breath hold",
+                ToneGenerator.TONE_PROP_ACK
+            )
+        }
+    }
+
+    LaunchedEffect(state, selectedType, apneaTablePhase, apneaTableCountdownRemaining, staBreathHoldElapsed) {
+        if (state != ExerciseState.RUNNING || selectedType !in setOf(ExerciseType.CO2, ExerciseType.O2)) return@LaunchedEffect
+        val audioSettings = latestExerciseSettings
+        when (apneaTablePhase) {
+            ApneaTablePhase.START_COUNTDOWN -> {
+                if (apneaTableCountdownRemaining > 0 && AudioCue.COUNTDOWN in audioSettings.enabledAudioCues) {
+                    audioCuePlayer.play(
+                        audioSettings.countdownAudioMode,
+                        audioSettings.voiceProfile,
+                        apneaTableCountdownRemaining.toString(),
+                        ToneGenerator.TONE_PROP_BEEP
+                    )
+                }
+            }
+            ApneaTablePhase.BREATH_HOLD -> {
+                val secondsRemaining = (apneaTableHoldSetting - staBreathHoldElapsed).coerceAtLeast(0L)
+                if (secondsRemaining in 1L..5L && AudioCue.COUNTDOWN in audioSettings.enabledAudioCues) {
+                    audioCuePlayer.play(
+                        audioSettings.countdownAudioMode,
+                        audioSettings.voiceProfile,
+                        secondsRemaining.toString(),
+                        ToneGenerator.TONE_PROP_BEEP
+                    )
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -157,12 +390,27 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
                     onTypeSelected = { viewModel?.setSelectedType(it) }
                 )
 
-                if (selectedType == ExerciseType.STA) {
-                    BreathUpConfigRow(
-                        currentSeconds = breathUpSetting,
-                        onDurationSelected = { viewModel?.setBreathUpDuration(it) }
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+                AnimatedVisibility(visible = selectedType == ExerciseType.DIVE) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 0.dp, bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        listOf(25, 50).forEach { lengthMeters ->
+                            val selected = divePoolLengthMeters == lengthMeters
+                            OutlinedButton(
+                                onClick = { viewModel?.setDivePoolLengthMeters(lengthMeters) },
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, if (selected) RedAccent else PureWhite.copy(alpha = 0.22f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) RedAccent.copy(alpha = 0.16f) else DarkSurface,
+                                    contentColor = if (selected) RedAccent else LightGray
+                                )
+                            ) {
+                                Text("${lengthMeters}m", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            }
+                        }
+                    }
                 }
 
                 val animationExploded by bleViewModel?.connectionExploded?.collectAsState() ?: remember { mutableStateOf(false) }
@@ -224,8 +472,159 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
                 Spacer(modifier = Modifier.height(48.dp))
 
                 var showStartWarning by remember { mutableStateOf(false) }
+                var showBreathUpDialog by remember { mutableStateOf(false) }
+                var breathUpDialogSeconds by remember { mutableStateOf(breathUpSetting) }
+                var showApneaTableSetupDialog by remember { mutableStateOf(false) }
+                var tableBreathUpDialogSeconds by remember { mutableStateOf(apneaTableBreathUpSetting) }
+                var tableHoldDialogSeconds by remember { mutableStateOf(apneaTableHoldSetting) }
+                var tableRecoveryDialogSeconds by remember { mutableStateOf(o2RecoverySetting) }
+                var tableCo2Difficulty by remember { mutableStateOf(co2DifficultySetting) }
 
-                if (showStartWarning) {
+                if (showBreathUpDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showBreathUpDialog = false },
+                        modifier = Modifier
+                            .silverGlow()
+                            .border(
+                                width = 1.dp,
+                                color = PureWhite.copy(alpha = 0.3f),
+                                shape = RoundedCornerShape(12.dp)
+                            ),
+                        shape = RoundedCornerShape(12.dp),
+                        title = { Text("STA Breath-Up", color = PureWhite) },
+                        text = {
+                            Column {
+                                Text(
+                                    "Choose how long to breathe up before your breath hold starts.",
+                                    color = LightGray
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                BreathUpConfigRow(
+                                    currentSeconds = breathUpDialogSeconds,
+                                    onDurationSelected = { breathUpDialogSeconds = it }
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                viewModel?.setBreathUpDuration(breathUpDialogSeconds)
+                                showBreathUpDialog = false
+                                if (isConnected) {
+                                    viewModel?.startExercise(exerciseSettings.countdownEnabled)
+                                } else {
+                                    showStartWarning = true
+                                }
+                            }) {
+                                Text(
+                                    if (breathUpDialogSeconds == 0L) "START NOW" else "START BREATH-UP",
+                                    color = RedAccent
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showBreathUpDialog = false }) {
+                                Text("CANCEL", color = PureWhite)
+                            }
+                        },
+                        containerColor = DarkSurface,
+                        tonalElevation = 0.dp
+                    )
+                }
+
+                if (showApneaTableSetupDialog) {
+                    val isO2Table = selectedType == ExerciseType.O2
+                    AlertDialog(
+                        onDismissRequest = { showApneaTableSetupDialog = false },
+                        modifier = Modifier
+                            .silverGlow()
+                            .border(1.dp, PureWhite.copy(alpha = 0.3f), RoundedCornerShape(12.dp)),
+                        shape = RoundedCornerShape(12.dp),
+                        title = { Text(if (isO2Table) "O₂ Table Setup" else "CO₂ Table Setup", color = PureWhite) },
+                        text = {
+                            Column(modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                                Text("7 rounds · STA-style breath-up before the table", color = LightGray)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                DurationSliderRow(
+                                    title = "Breath-up",
+                                    currentSeconds = tableBreathUpDialogSeconds,
+                                    minimumSeconds = 0L,
+                                    onDurationSelected = { tableBreathUpDialogSeconds = it }
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                DurationSliderRow(
+                                    title = "Breath-hold per round",
+                                    currentSeconds = tableHoldDialogSeconds,
+                                    minimumSeconds = 15L,
+                                    onDurationSelected = { tableHoldDialogSeconds = it }
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                if (isO2Table) {
+                                    DurationSliderRow(
+                                        title = "Recovery between rounds",
+                                        currentSeconds = tableRecoveryDialogSeconds,
+                                        minimumSeconds = 15L,
+                                        onDurationSelected = { tableRecoveryDialogSeconds = it }
+                                    )
+                                    Text(
+                                        "The same recovery time is used after each of the first six holds.",
+                                        color = LightGray,
+                                        fontSize = 12.sp
+                                    )
+                                } else {
+                                    Text("CO₂ recovery profile", color = PureWhite, fontWeight = FontWeight.Bold)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Co2Difficulty.values().forEach { difficulty ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().clickable { tableCo2Difficulty = difficulty },
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RadioButton(
+                                                selected = tableCo2Difficulty == difficulty,
+                                                onClick = { tableCo2Difficulty = difficulty },
+                                                colors = RadioButtonDefaults.colors(selectedColor = RedAccent, unselectedColor = LightGray)
+                                            )
+                                            Column {
+                                                Text(difficulty.label, color = PureWhite, fontWeight = FontWeight.Medium)
+                                                Text(
+                                                    "Starts with ${formatShortDuration(difficulty.startingRecoverySeconds)}, then drops 10s per round",
+                                                    color = LightGray,
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                viewModel?.configureApneaTable(
+                                    breathUpSeconds = tableBreathUpDialogSeconds,
+                                    breathHoldSeconds = tableHoldDialogSeconds,
+                                    o2RecoveryDurationSeconds = tableRecoveryDialogSeconds,
+                                    difficulty = tableCo2Difficulty
+                                )
+                                showApneaTableSetupDialog = false
+                                if (isConnected) {
+                                    viewModel?.startExercise(exerciseSettings.countdownEnabled)
+                                } else {
+                                    showStartWarning = true
+                                }
+                            }) {
+                                Text("START TABLE", color = RedAccent)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showApneaTableSetupDialog = false }) {
+                                Text("CANCEL", color = PureWhite)
+                            }
+                        },
+                        containerColor = DarkSurface,
+                        tonalElevation = 0.dp
+                    )
+                }
+
+                if (showStartWarning && selectedType != ExerciseType.DIVE) {
                     AlertDialog(
                         onDismissRequest = { showStartWarning = false },
                         title = { Text("No Device Connected", color = PureWhite) },
@@ -233,7 +632,7 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
                         confirmButton = {
                             TextButton(onClick = {
                                 showStartWarning = false
-                                viewModel?.startExercise()
+                                viewModel?.startExercise(exerciseSettings.countdownEnabled)
                             }) {
                                 Text("START", color = RedAccent)
                             }
@@ -249,39 +648,144 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
 
                 Button(
                     onClick = { 
-                        if (isConnected) {
-                            viewModel?.startExercise()
+                        if (selectedType == ExerciseType.STA) {
+                            breathUpDialogSeconds = breathUpSetting
+                            showBreathUpDialog = true
+                        } else if (selectedType == ExerciseType.CO2 || selectedType == ExerciseType.O2) {
+                            tableBreathUpDialogSeconds = apneaTableBreathUpSetting
+                            tableHoldDialogSeconds = apneaTableHoldSetting
+                            tableRecoveryDialogSeconds = o2RecoverySetting
+                            tableCo2Difficulty = co2DifficultySetting
+                            showApneaTableSetupDialog = true
+                        } else if (isConnected || selectedType == ExerciseType.DIVE) {
+                            viewModel?.startExercise(exerciseSettings.countdownEnabled)
                         } else {
                             showStartWarning = true
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = PureWhite),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PureWhite,
+                    ),
                     modifier = Modifier.fillMaxWidth().height(64.dp),
                     shape = RoundedCornerShape(16.dp)
                 ) {
-                    val btnText = if (selectedType == ExerciseType.STA) "START BREATH-UP" else "START EXERCISE"
+                    val btnText = when (selectedType) {
+                        ExerciseType.STA -> "START BREATH-UP"
+                        ExerciseType.CO2 -> "START CO₂ TABLE"
+                        ExerciseType.O2 -> "START O₂ TABLE"
+                        ExerciseType.DIVE -> "START DIVE"
+                        else -> "START EXERCISE"
+                    }
                     Text(btnText, color = Color(0xFF1A1A1A), fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 }
 
-                Spacer(modifier = Modifier.height(32.dp))
+                Spacer(modifier = Modifier.height(if (selectedType == ExerciseType.DIVE) 12.dp else 32.dp))
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    DashboardBlock("${avgLengthMinutes}m", "AVG LENGTH", Icons.Filled.Timer, modifier = Modifier.weight(1f))
-                    DashboardBlock("$avgHr bpm", "AVG HR", Icons.Filled.FavoriteBorder, modifier = Modifier.weight(1f))
+                if (selectedType == ExerciseType.DIVE) {
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DashboardBlock(
+                            averageDiveSwimSpeed?.let { String.format(Locale.US, "%.2f m/s", it) } ?: "—",
+                            "AVG SWIM SPEED",
+                            Icons.Filled.Speed,
+                            modifier = Modifier.fillMaxWidth(),
+                            compact = true
+                        )
+                        DashboardBlock(
+                            averageDiveWallRotation?.let { String.format(Locale.US, "%.1f s", it) } ?: "—",
+                            "AVG WALL ROTATION",
+                            Icons.Filled.Refresh,
+                            modifier = Modifier.fillMaxWidth(),
+                            compact = true
+                        )
+                        DashboardBlock(
+                            averageDiveLength?.let { String.format(Locale.US, "%.0f m", it) } ?: "—",
+                            "AVG DIVE LENGTH",
+                            Icons.Filled.Pool,
+                            modifier = Modifier.fillMaxWidth(),
+                            compact = true
+                        )
+                    }
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        DashboardBlock("${avgLengthMinutes}m", "AVG LENGTH", Icons.Filled.Timer, modifier = Modifier.weight(1f))
+                        DashboardBlock("$avgHr bpm", "AVG HR", Icons.Filled.FavoriteBorder, modifier = Modifier.weight(1f))
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        DashboardBlock(String.format("%.1f / 10", avgEffort), "AVG EFFORT", Icons.Filled.FitnessCenter, modifier = Modifier.weight(1f))
+                        DashboardBlock("$totalWorkouts", "TOTAL WORKOUTS", Icons.Filled.FormatListNumbered, modifier = Modifier.weight(1f))
+                    }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    DashboardBlock(String.format("%.1f / 10", avgEffort), "AVG EFFORT", Icons.Filled.FitnessCenter, modifier = Modifier.weight(1f))
-                    DashboardBlock("$totalWorkouts", "TOTAL WORKOUTS", Icons.Filled.FormatListNumbered, modifier = Modifier.weight(1f))
-                }
-            } else if (state == ExerciseState.BREATH_UP || state == ExerciseState.RUNNING) {
-                if (selectedType == ExerciseType.STA) {
+            } else if (state == ExerciseState.COUNTDOWN) {
+                PreExerciseCountdownScreen(
+                    remainingSeconds = countdownRemaining,
+                    onCancel = { viewModel?.cancelCountdown() }
+                )
+            } else if (state == ExerciseState.BREATH_UP) {
+                PreExerciseCountdownScreen(
+                    remainingSeconds = breathUpTimer.toInt(),
+                    title = "BREATH-UP",
+                    subtitle = "Breath hold starts in",
+                    onCancel = { viewModel?.cancelCountdown() }
+                )
+            } else if (state == ExerciseState.RUNNING) {
+                if (selectedType == ExerciseType.DIVE) {
+                    DiveActiveScreen(
+                        timeElapsed = timeElapsed,
+                        showTimeCounter = exerciseSettings.timeCounterEnabled,
+                        awaitingPushOff = diveAwaitingPushOff,
+                        splitLengthMeters = divePoolLengthMeters,
+                        lastSplitDurationSeconds = diveLastSplitDurationSeconds,
+                        estimatedSpeedMetersPerSecond = diveEstimatedSpeed,
+                        totalAverageSpeedMetersPerSecond = diveTotalAverageSpeed,
+                        lastWallRotationSeconds = diveLastWallRotationSeconds,
+                        onWallAction = { viewModel?.markDiveWallAction() },
+                        onStop = { viewModel?.stopExercise() }
+                    )
+                } else if (selectedType == ExerciseType.STA || selectedType == ExerciseType.CO2 || selectedType == ExerciseType.O2) {
+                    val isApneaTable = selectedType == ExerciseType.CO2 || selectedType == ExerciseType.O2
+                    val tableRemainingSeconds = apneaTableRecoveryDurationSeconds(
+                        type = selectedType,
+                        round = apneaTableRound,
+                        o2RecoverySeconds = o2RecoverySetting,
+                        co2Difficulty = co2DifficultySetting
+                    ) ?: 0L
+                    val roundStatusLabel = if (isApneaTable && apneaTableRound > 0) {
+                        when (apneaTablePhase) {
+                            ApneaTablePhase.START_COUNTDOWN -> "ROUND $apneaTableRound OF 7 · GET READY"
+                            ApneaTablePhase.BREATH_HOLD -> "ROUND $apneaTableRound OF 7 · BREATH HOLD"
+                            ApneaTablePhase.RECOVERY -> "ROUND $apneaTableRound OF 7 · RECOVERY"
+                            ApneaTablePhase.COMPLETE -> "TABLE COMPLETE"
+                            ApneaTablePhase.IDLE -> null
+                        }
+                    } else null
                     StaticApneaActiveScreen(
-                        timeElapsed = if (state == ExerciseState.BREATH_UP) breathUpTimer else timeElapsed,
+                        timeElapsed = if (isApneaTable) {
+                            when (apneaTablePhase) {
+                                ApneaTablePhase.START_COUNTDOWN -> apneaTableCountdownRemaining.toLong()
+                                ApneaTablePhase.BREATH_HOLD -> (apneaTableHoldSetting - staBreathHoldElapsed).coerceAtLeast(0L)
+                                ApneaTablePhase.RECOVERY -> (tableRemainingSeconds - staRecoveryElapsed).coerceAtLeast(0L)
+                                else -> 0L
+                            }
+                        } else {
+                            staBreathHoldElapsed
+                        },
+                        recoveryElapsed = staRecoveryElapsed,
+                        isRecoveryActive = if (isApneaTable) apneaTablePhase == ApneaTablePhase.RECOVERY else staRecoveryActive,
+                        roundStatusLabel = roundStatusLabel,
                         heartRate = currentHeartRate,
                         spo2 = currentSpO2,
                         isConnected = isConnected,
-                        isBreathUp = state == ExerciseState.BREATH_UP,
+                        showTimeCounter = exerciseSettings.timeCounterEnabled ||
+                            (isApneaTable && apneaTablePhase == ApneaTablePhase.START_COUNTDOWN),
+                        showBreathHoldControls = selectedType == ExerciseType.STA,
+                        showBreathHoldStart = staBreathHoldStartPromptVisible,
+                        showBreathHoldStop = staBreathHoldStopVisible,
+                        onBreathHoldStart = { viewModel?.markStaBreathHoldStart(currentHeartRate, currentSpO2) },
+                        onBreathHoldStop = {
+                            audioCuePlayer.stopSpeech()
+                            viewModel?.stopStaBreathHold(currentHeartRate, currentSpO2)
+                        },
                         onStop = { viewModel?.stopExercise() }
                     )
                 } else {
@@ -289,6 +793,7 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
                         timeElapsed = timeElapsed,
                         heartRate = currentHeartRate,
                         isConnected = isConnected,
+                        showTimeCounter = exerciseSettings.timeCounterEnabled,
                         onStop = { viewModel?.stopExercise() }
                     )
                 }
@@ -307,6 +812,36 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
                     ),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
                 )
+
+                if (selectedType == ExerciseType.DIVE) {
+                    Text(
+                        "Estimated length: $estimatedDiveLengthMeters m from swim pace and wall turns. Edit the length if needed.",
+                        color = LightGray,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                    OutlinedTextField(
+                        value = diveLengthInput,
+                        onValueChange = { value ->
+                            if (value.all(Char::isDigit)) {
+                                diveLengthInput = value
+                                value.toIntOrNull()?.let { viewModel?.setDiveLengthMeters(it) }
+                            }
+                        },
+                        label = { Text("Dive length (m)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RedAccent,
+                            unfocusedBorderColor = LightGray,
+                            focusedTextColor = PureWhite,
+                            unfocusedTextColor = PureWhite,
+                            focusedLabelColor = RedAccent,
+                            unfocusedLabelColor = LightGray
+                        ),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+                    )
+                }
 
                 Text("Effort: ${effortScale.toInt()} / 10", color = PureWhite, modifier = Modifier.align(Alignment.Start).padding(bottom = 8.dp))
                 Slider(
@@ -338,38 +873,261 @@ fun TrackerScreen(viewModel: ExerciseViewModel? = null, bleViewModel: BleViewMod
 
 @Composable
 fun BreathUpConfigRow(currentSeconds: Long, onDurationSelected: (Long) -> Unit) {
-    val options = listOf(30L, 60L, 120L, 180L, 300L)
-    val labels = listOf("30s", "1m", "2m", "3m", "5m")
-    
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text("Breath-Up Duration", color = LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            options.forEachIndexed { index, seconds ->
-                val selected = currentSeconds == seconds
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                        .background(
-                            if (selected) RedAccent else DarkSurface,
-                            RoundedCornerShape(8.dp)
-                        )
-                        .clickable { onDurationSelected(seconds) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        labels[index],
-                        color = if (selected) PureWhite else LightGray,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+            Text("Breath-Up Duration", color = LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            val durationLabel = when {
+                currentSeconds == 0L -> "0s"
+                currentSeconds % 60L == 0L -> "${currentSeconds / 60L}m"
+                currentSeconds < 60L -> "${currentSeconds}s"
+                else -> "${currentSeconds / 60L}m ${currentSeconds % 60L}s"
+            }
+            Text(durationLabel, color = PureWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+
+        Slider(
+            value = currentSeconds.coerceIn(0L, 300L).toFloat(),
+            onValueChange = { onDurationSelected(it.roundToInt().toLong()) },
+            valueRange = 0f..300f,
+            steps = 9,
+            colors = SliderDefaults.colors(
+                thumbColor = RedAccent,
+                activeTrackColor = RedAccent,
+                inactiveTrackColor = LightGray.copy(alpha = 0.35f),
+                activeTickColor = PureWhite,
+                inactiveTickColor = LightGray
+            )
+        )
+    }
+}
+
+@Composable
+private fun DurationSliderRow(
+    title: String,
+    currentSeconds: Long,
+    minimumSeconds: Long,
+    onDurationSelected: (Long) -> Unit
+) {
+    val maximumSeconds = 300L
+    val stepSeconds = 15L
+    val intervalCount = ((maximumSeconds - minimumSeconds) / stepSeconds).toInt().coerceAtLeast(1)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, color = LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(formatShortDuration(currentSeconds), color = PureWhite, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+        Slider(
+            value = currentSeconds.coerceIn(minimumSeconds, maximumSeconds).toFloat(),
+            onValueChange = { value ->
+                val snapped = ((value - minimumSeconds.toFloat()) / stepSeconds).roundToInt()
+                onDurationSelected((minimumSeconds + snapped * stepSeconds).coerceIn(minimumSeconds, maximumSeconds))
+            },
+            valueRange = minimumSeconds.toFloat()..maximumSeconds.toFloat(),
+            steps = (intervalCount - 1).coerceAtLeast(0),
+            colors = SliderDefaults.colors(
+                thumbColor = RedAccent,
+                activeTrackColor = RedAccent,
+                inactiveTrackColor = LightGray.copy(alpha = 0.35f),
+                activeTickColor = PureWhite,
+                inactiveTickColor = LightGray
+            )
+        )
+    }
+}
+
+private fun formatShortDuration(seconds: Long): String = when {
+    seconds < 60L -> "${seconds}s"
+    seconds % 60L == 0L -> "${seconds / 60L}m"
+    else -> "${seconds / 60L}m ${seconds % 60L}s"
+}
+
+@Composable
+fun PreExerciseCountdownScreen(
+    remainingSeconds: Int,
+    title: String = "GET READY",
+    subtitle: String = "Exercise starts in",
+    onCancel: () -> Unit
+) {
+    val formattedTime = if (remainingSeconds >= 60) {
+        String.format(Locale.getDefault(), "%02d:%02d", remainingSeconds / 60, remainingSeconds % 60)
+    } else {
+        remainingSeconds.toString()
+    }
+    val fontSize = if (formattedTime.length > 2) 72.sp else 104.sp
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(modifier = Modifier.weight(1f))
+        Text(title, color = RedAccent, fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            formattedTime,
+            color = PureWhite,
+            fontSize = fontSize,
+            fontWeight = FontWeight.ExtraBold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(subtitle, color = LightGray, fontSize = 14.sp)
+        Spacer(modifier = Modifier.weight(1f))
+        OutlinedButton(
+            onClick = onCancel,
+            border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(24.dp)
+        ) {
+            Text("CANCEL", color = PureWhite)
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun DiveActiveScreen(
+    timeElapsed: Long,
+    showTimeCounter: Boolean,
+    awaitingPushOff: Boolean,
+    splitLengthMeters: Int,
+    lastSplitDurationSeconds: Double?,
+    estimatedSpeedMetersPerSecond: Double?,
+    totalAverageSpeedMetersPerSecond: Double?,
+    lastWallRotationSeconds: Double?,
+    onWallAction: () -> Unit,
+    onStop: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (showTimeCounter) {
+            Text(
+                "DIVE TIMER",
+                color = LightGray,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 2.sp
+            )
+            Text(
+                String.format(Locale.US, "%02d:%02d", timeElapsed / 60L, timeElapsed % 60L),
+                color = PureWhite,
+                fontSize = 64.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(DarkSurface, RoundedCornerShape(16.dp))
+                .silverGlow()
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                "WALL TOUCH / PUSH",
+                color = PureWhite,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                if (awaitingPushOff) "Tap when you push away from the wall." else "Tap when you touch the wall.",
+                color = LightGray,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = onWallAction,
+                modifier = Modifier.fillMaxWidth().height(58.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PureWhite,
+                    contentColor = Color(0xFF1A1A1A)
+                )
+            ) {
+                Text(
+                    if (awaitingPushOff) "PUSH OFF" else "TOUCH",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 19.sp,
+                    letterSpacing = 1.sp
+                )
             }
         }
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(DarkSurface, RoundedCornerShape(16.dp))
+                .silverGlow()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            DiveMetricRow(
+                label = "$splitLengthMeters m duration",
+                value = lastSplitDurationSeconds?.let { String.format(Locale.US, "%.2f", it) } ?: "--.--",
+                unit = "seconds"
+            )
+            DiveMetricRow(
+                label = "Swim speed estimate",
+                value = estimatedSpeedMetersPerSecond?.let { String.format(Locale.US, "%.2f", it) } ?: "--.--",
+                unit = "m/s"
+            )
+            DiveMetricRow(
+                label = "Total speed average",
+                value = totalAverageSpeedMetersPerSecond?.let { String.format(Locale.US, "%.2f", it) } ?: "--.--",
+                unit = "m/s"
+            )
+            DiveMetricRow(
+                label = "Wall rotation duration",
+                value = lastWallRotationSeconds?.let { String.format(Locale.US, "%.2f", it) } ?: "--.--",
+                unit = "seconds"
+            )
+        }
+        Text(
+            "Swim speed excludes turns; total speed includes measured wall rotations.",
+            color = LightGray,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(top = 8.dp)
+        )
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        Button(
+            onClick = onStop,
+            modifier = Modifier.fillMaxWidth().height(60.dp),
+            shape = RoundedCornerShape(30.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = RedAccent)
+        ) {
+            Text("STOP DIVE", color = PureWhite, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+        }
+    }
+}
+
+@Composable
+private fun DiveMetricRow(label: String, value: String, unit: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = LightGray, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text("$value $unit", color = PureWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -378,6 +1136,7 @@ fun StandardActiveScreen(
     timeElapsed: Long,
     heartRate: Int,
     isConnected: Boolean,
+    showTimeCounter: Boolean = true,
     onStop: () -> Unit
 ) {
     Column(
@@ -388,13 +1147,15 @@ fun StandardActiveScreen(
         
         val minutes = timeElapsed / 60
         val seconds = timeElapsed % 60
-        Text(
-            text = String.format("%02d:%02d", minutes, seconds),
-            fontSize = 96.sp,
-            fontWeight = FontWeight.Bold,
-            color = PureWhite,
-            modifier = Modifier.padding(bottom = 32.dp)
-        )
+        if (showTimeCounter) {
+            Text(
+                text = String.format("%02d:%02d", minutes, seconds),
+                fontSize = 96.sp,
+                fontWeight = FontWeight.Bold,
+                color = PureWhite,
+                modifier = Modifier.padding(bottom = 32.dp)
+            )
+        }
 
         val infiniteTransition = rememberInfiniteTransition(label = "beating")
         val heartScale by infiniteTransition.animateFloat(
@@ -465,21 +1226,59 @@ fun StandardActiveScreen(
 @Composable
 fun StaticApneaActiveScreen(
     timeElapsed: Long,
+    recoveryElapsed: Long = 0L,
+    isRecoveryActive: Boolean = false,
+    roundStatusLabel: String? = null,
     heartRate: Int,
     spo2: Int?,
     isConnected: Boolean,
-    isBreathUp: Boolean,
+    showTimeCounter: Boolean = true,
+    showBreathHoldControls: Boolean = true,
+    showBreathHoldStart: Boolean = false,
+    showBreathHoldStop: Boolean = false,
+    onBreathHoldStart: () -> Unit = {},
+    onBreathHoldStop: () -> Unit = {},
     onStop: () -> Unit
 ) {
-    val rotationTransition = rememberInfiniteTransition(label = "gaugeRotation")
-    val rotation by rotationTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
+    val targetSpO2Fill = if (isConnected && spo2 != null) {
+        spo2.coerceIn(0, 100) / 100f
+    } else {
+        0f
+    }
+    val spO2Fill by animateFloatAsState(
+        targetValue = targetSpO2Fill,
+        animationSpec = tween(durationMillis = 500),
+        label = "spO2CircleFill"
+    )
+
+    val heartBeatPeriodMillis = 60_000 / (heartRate.takeIf { isConnected && it > 0 } ?: 60)
+    val heartBeatTransition = rememberInfiniteTransition(label = "staHeartBeat")
+    val heartScale by heartBeatTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = if (isConnected && heartRate > 0) 1.3f else 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(25000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
+            animation = tween(
+                durationMillis = (heartBeatPeriodMillis / 2).coerceAtLeast(1),
+                easing = FastOutSlowInEasing
+            ),
+            repeatMode = RepeatMode.Reverse
         ),
-        label = "rotation"
+        label = "staHeartScale"
+    )
+    val startButtonAlpha by animateFloatAsState(
+        targetValue = if (showBreathHoldStart) 1f else 0f,
+        animationSpec = tween(280),
+        label = "staStartButtonFade"
+    )
+    val stopButtonAlpha by animateFloatAsState(
+        targetValue = if (showBreathHoldStop) 1f else 0f,
+        animationSpec = tween(280),
+        label = "staStopButtonFade"
+    )
+    val recoveryTimerAlpha by animateFloatAsState(
+        targetValue = if (showTimeCounter && isRecoveryActive && roundStatusLabel == null) 1f else 0f,
+        animationSpec = tween(180),
+        label = "staRecoveryTimerFade"
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -490,14 +1289,35 @@ fun StaticApneaActiveScreen(
             // Large Centered Timer
             val minutes = timeElapsed / 60
             val seconds = timeElapsed % 60
-            Text(
-                text = String.format("%02d:%02d", minutes, seconds),
-                fontSize = 80.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = PureWhite,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(top = 48.dp)
-            )
+            if (showTimeCounter) {
+                Text(
+                    text = String.format("%02d:%02d", minutes, seconds),
+                    fontSize = 80.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = PureWhite,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(top = 48.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                val recoveryMinutes = recoveryElapsed / 60
+                val recoverySeconds = recoveryElapsed % 60
+                Text(
+                    text = roundStatusLabel ?: "RECOVERY  ${String.format("%02d:%02d", recoveryMinutes, recoverySeconds)}",
+                    color = LightGray,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.graphicsLayer { alpha = if (roundStatusLabel != null) 1f else recoveryTimerAlpha }
+                )
+            }
 
             Spacer(modifier = Modifier.weight(1f))
 
@@ -509,50 +1329,44 @@ fun StaticApneaActiveScreen(
                 contentAlignment = Alignment.Center
             ) {
                 val strokeWidth = 10.dp
-                val sweepAngle = 210f
-                val startAngle = 90f + (360f - sweepAngle) / 2f
-
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .rotate(rotation)
-                ) {
-                    val innerRadius = (size.minDimension / 2) - strokeWidth.toPx()
-                    
-                    // Decorative Outer Dashed Ring (slowly rotating)
-                    drawArc(
-                        color = RedAccent.copy(alpha = 0.2f),
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = Stroke(
-                            width = 2.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 20f))
-                        ),
-                        size = Size(innerRadius * 2 + 40.dp.toPx(), innerRadius * 2 + 40.dp.toPx()),
-                        topLeft = Offset(center.x - innerRadius - 20.dp.toPx(), center.y - innerRadius - 20.dp.toPx())
-                    )
-                }
+                val panelColor = DarkSurface
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val innerRadius = (size.minDimension / 2) - strokeWidth.toPx()
                     
                     // Inner Fill
                     drawCircle(
-                        color = DarkSurface,
+                        color = panelColor,
                         radius = innerRadius
                     )
 
-                    // Main Progress Arc (Static relative to screen)
+                    // Full red ring around the SpO2 circle.
                     drawArc(
-                        brush = Brush.horizontalGradient(listOf(RedAccent, RedAccent.copy(alpha = 0.8f))),
-                        startAngle = startAngle,
-                        sweepAngle = sweepAngle,
+                        color = RedAccent,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
                         useCenter = false,
-                        style = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round),
+                        style = Stroke(width = strokeWidth.toPx()),
                         size = Size(innerRadius * 2, innerRadius * 2),
                         topLeft = Offset(center.x - innerRadius, center.y - innerRadius)
                     )
+
+                    // Blue SpO2 outline behaves like a progress ring: a lower reading leaves a gap.
+                    if (spO2Fill > 0f) {
+                        val spO2RingRadius = innerRadius - strokeWidth.toPx() - 3.dp.toPx()
+                        drawArc(
+                            color = Color(0xFF00BFFF),
+                            startAngle = -90f + (360f * (1f - spO2Fill)),
+                            sweepAngle = 360f * spO2Fill,
+                            useCenter = false,
+                            style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round),
+                            size = Size(spO2RingRadius * 2, spO2RingRadius * 2),
+                            topLeft = Offset(
+                                center.x - spO2RingRadius,
+                                center.y - spO2RingRadius
+                            )
+                        )
+                    }
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -567,8 +1381,13 @@ fun StaticApneaActiveScreen(
                         Icon(
                             Icons.Filled.Favorite,
                             contentDescription = null,
-                            tint = LightGray,
-                            modifier = Modifier.size(14.dp)
+                            tint = RedAccent,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .graphicsLayer {
+                                    scaleX = heartScale
+                                    scaleY = heartScale
+                                }
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
@@ -608,77 +1427,320 @@ fun StaticApneaActiveScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(1.2f))
+            Spacer(modifier = Modifier.weight(0.35f))
 
-            // STOP SESSION Button
-            Button(
-                onClick = onStop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .height(60.dp),
-                shape = RoundedCornerShape(30.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = RedAccent)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(
-                    "STOP SESSION",
-                    color = PureWhite,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 18.sp,
-                    letterSpacing = 1.sp
-                )
+                if (showBreathHoldControls) {
+                    Box(modifier = Modifier.fillMaxWidth().height(54.dp), contentAlignment = Alignment.Center) {
+                        OutlinedButton(
+                            onClick = onBreathHoldStart,
+                            enabled = showBreathHoldStart,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp).graphicsLayer { alpha = startButtonAlpha },
+                            shape = RoundedCornerShape(24.dp),
+                            border = BorderStroke(1.dp, Color(0xFF00BFFF)),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = DarkSurface)
+                        ) {
+                            Text("START BREATH HOLD", color = Color(0xFF00BFFF), fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        }
+                    }
+
+                    Box(modifier = Modifier.fillMaxWidth().height(60.dp), contentAlignment = Alignment.Center) {
+                        OutlinedButton(
+                            onClick = onBreathHoldStop,
+                            enabled = showBreathHoldStop,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp).graphicsLayer { alpha = stopButtonAlpha },
+                            shape = RoundedCornerShape(24.dp),
+                            border = BorderStroke(1.dp, RedAccent.copy(alpha = 0.8f)),
+                            colors = ButtonDefaults.outlinedButtonColors(containerColor = DarkSurface)
+                        ) {
+                            Text("STOP BREATH HOLD", color = RedAccent, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        }
+                    }
+                }
+
+                SwipeToStopSlider(onStop = onStop)
             }
-            
-            Spacer(modifier = Modifier.height(24.dp))
+
+            Spacer(modifier = Modifier.height(16.dp))
         }
 
-        // Breath-Up Overlay
-        AnimatedVisibility(
-            visible = isBreathUp,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.8f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        "Breath-Up",
-                        color = RedAccent,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold
+    }
+}
+
+class LShapedNavbarShape(
+    val navbarHeight: Dp,
+    val columnWidth: Dp,
+    val cornerRadius: Dp
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val path = Path().apply {
+            val cR = with(density) { cornerRadius.toPx() }
+            val nH = with(density) { navbarHeight.toPx() }
+            val cW = with(density) { columnWidth.toPx() }
+            val w = size.width
+            val h = size.height
+
+            moveTo(cR, 0f)
+            lineTo(w - cR, 0f)
+            arcTo(
+                rect = Rect(w - 2 * cR, 0f, w, 2 * cR),
+                startAngleDegrees = -90f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(w, nH - cR)
+            arcTo(
+                rect = Rect(w - 2 * cR, nH - 2 * cR, w, nH),
+                startAngleDegrees = 0f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(cW, nH)
+            lineTo(cW, h - cR)
+            arcTo(
+                rect = Rect(cW - 2 * cR, h - 2 * cR, cW, h),
+                startAngleDegrees = 0f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(cR, h)
+            arcTo(
+                rect = Rect(0f, h - 2 * cR, 2 * cR, h),
+                startAngleDegrees = 90f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            lineTo(0f, cR)
+            arcTo(
+                rect = Rect(0f, 0f, 2 * cR, 2 * cR),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false
+            )
+            close()
+        }
+        return Outline.Generic(path)
+    }
+}
+
+@Composable
+fun SegmentedToggle(selectedType: ExerciseType, onTypeSelected: (ExerciseType) -> Unit) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val selectedFromMenu = selectedType == ExerciseType.CO2 ||
+        selectedType == ExerciseType.O2 ||
+        selectedType == ExerciseType.SLEEP ||
+        selectedType == ExerciseType.DIVE
+    val menuLabel = when (selectedType) {
+        ExerciseType.CO2 -> "CO₂"
+        ExerciseType.O2 -> "O₂"
+        ExerciseType.SLEEP -> "Sleep"
+        ExerciseType.DIVE -> "Dive"
+        else -> null
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 24.dp)
+            .height(56.dp)
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val thumbWidth = maxWidth / 3
+            val menuSegmentActive = selectedFromMenu || menuExpanded
+            val offset by animateDpAsState(
+                targetValue = when {
+                    menuExpanded -> (-4).dp
+                    selectedFromMenu -> 0.dp
+                    selectedType == ExerciseType.STANDARD -> thumbWidth
+                    else -> thumbWidth * 2
+                },
+                animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+                label = "thumbOffset"
+            )
+            val menuThumbWidth = thumbWidth + if (menuExpanded) 8.dp else 0.dp
+            val menuRollProgress by animateFloatAsState(
+                targetValue = if (menuExpanded) 1f else 0f,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                label = "menuRollProgress"
+            )
+            val menuAlpha by animateFloatAsState(
+                targetValue = if (menuExpanded) 1f else 0f,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                label = "menuAlpha"
+            )
+
+            // When closed, render normal navbar pill
+            if (!menuExpanded) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(DarkSurface, RoundedCornerShape(28.dp))
+                        .padding(4.dp)
+                ) {
+                    // Selection indicator
+                    Box(
+                        modifier = Modifier
+                            .offset(x = offset)
+                            .width(thumbWidth)
+                            .fillMaxHeight()
+                            .background(PureWhite, RoundedCornerShape(24.dp))
                     )
-                    Spacer(Modifier.height(16.dp))
-                    val min = timeElapsed / 60
-                    val sec = timeElapsed % 60
-                    Text(
-                        text = String.format("%02d:%02d", min, sec),
-                        color = PureWhite,
-                        fontSize = 100.sp,
-                        fontWeight = FontWeight.Black,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Spacer(Modifier.height(24.dp))
-                    Text(
-                        "Session starts when countdown reaches zero",
-                        color = LightGray,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 48.dp),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        ToggleOption(
+                            modifier = Modifier.weight(1f),
+                            text = menuLabel,
+                            icon = Icons.Filled.Menu,
+                            iconDescription = "More exercise types",
+                            selected = selectedFromMenu,
+                            onClick = { menuExpanded = true }
+                        )
+                        ToggleOption(
+                            modifier = Modifier.weight(1f),
+                            text = "Standard",
+                            icon = Icons.Filled.FitnessCenter,
+                            selected = selectedType == ExerciseType.STANDARD,
+                            onClick = { onTypeSelected(ExerciseType.STANDARD) }
+                        )
+                        ToggleOption(
+                            modifier = Modifier.weight(1f),
+                            text = "STA",
+                            icon = Icons.Filled.Timer,
+                            selected = selectedType == ExerciseType.STA,
+                            onClick = { onTypeSelected(ExerciseType.STA) }
+                        )
+                    }
+                }
+            } else {
+                // Placeholder in layout when expanded
+                Box(modifier = Modifier.fillMaxSize())
+
+                val menuPositionProvider = remember {
+                    object : PopupPositionProvider {
+                        override fun calculatePosition(
+                            anchorBounds: IntRect,
+                            windowSize: IntSize,
+                            layoutDirection: LayoutDirection,
+                            popupContentSize: IntSize
+                        ): IntOffset {
+                            return IntOffset(
+                                x = anchorBounds.left,
+                                y = anchorBounds.top
+                            )
+                        }
+                    }
+                }
+
+                Popup(
+                    popupPositionProvider = menuPositionProvider,
+                    onDismissRequest = { menuExpanded = false },
+                    properties = PopupProperties(focusable = false)
+                ) {
+                    val lShape = remember { LShapedNavbarShape(navbarHeight = 56.dp, columnWidth = thumbWidth, cornerRadius = 28.dp) }
                     
-                    Spacer(Modifier.height(64.dp))
-                    
-                    OutlinedButton(
-                        onClick = onStop,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(24.dp)
+                    Box(
+                        modifier = Modifier
+                            .width(maxWidth)
+                            .graphicsLayer {
+                                scaleY = menuRollProgress
+                                alpha = menuAlpha
+                                transformOrigin = TransformOrigin(0f, 0f)
+                            }
+                            .clip(lShape)
+                            .background(DarkSurface)
+                            .silverGlow()
+                            .border(1.dp, PureWhite.copy(alpha = 0.8f), lShape)
+                            .padding(4.dp)
                     ) {
-                        Text("CANCEL", color = PureWhite)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // Navbar header row (56.dp total with 4dp padding)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                // Selection indicator under menu button with flat bottom
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = 0.dp)
+                                        .width(thumbWidth)
+                                        .fillMaxHeight()
+                                        .background(PureWhite, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 0.dp, bottomEnd = 0.dp))
+                                )
+                                Row(modifier = Modifier.fillMaxSize()) {
+                                    ToggleOption(
+                                        modifier = Modifier.weight(1f),
+                                        text = menuLabel,
+                                        icon = Icons.Filled.Menu,
+                                        iconDescription = "More exercise types",
+                                        selected = true,
+                                        onClick = { menuExpanded = false }
+                                    )
+                                    ToggleOption(
+                                        modifier = Modifier.weight(1f),
+                                        text = "Standard",
+                                        icon = Icons.Filled.FitnessCenter,
+                                        selected = false,
+                                        onClick = {
+                                            onTypeSelected(ExerciseType.STANDARD)
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    ToggleOption(
+                                        modifier = Modifier.weight(1f),
+                                        text = "STA",
+                                        icon = Icons.Filled.Timer,
+                                        selected = false,
+                                        onClick = {
+                                            onTypeSelected(ExerciseType.STA)
+                                            menuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+
+                            // Dropdown items column underneath the first tab (thumbWidth)
+                            Column(
+                                modifier = Modifier
+                                    .width(thumbWidth)
+                                    .padding(top = 4.dp, bottom = 4.dp)
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("CO₂", fontWeight = FontWeight.Bold) },
+                                    onClick = {
+                                        onTypeSelected(ExerciseType.CO2)
+                                        menuExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("O₂", fontWeight = FontWeight.Bold) },
+                                    onClick = {
+                                        onTypeSelected(ExerciseType.O2)
+                                        menuExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Sleep", fontWeight = FontWeight.Bold) },
+                                    onClick = {
+                                        onTypeSelected(ExerciseType.SLEEP)
+                                        menuExpanded = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Dive", fontWeight = FontWeight.Bold) },
+                                    onClick = {
+                                        onTypeSelected(ExerciseType.DIVE)
+                                        menuExpanded = false
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -687,68 +1749,11 @@ fun StaticApneaActiveScreen(
 }
 
 @Composable
-fun SegmentedToggle(selectedType: ExerciseType, onTypeSelected: (ExerciseType) -> Unit) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 24.dp)
-            .height(56.dp)
-            .background(DarkSurface, RoundedCornerShape(28.dp))
-            .padding(4.dp)
-    ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val thumbWidth = maxWidth / 3
-            val offset by animateDpAsState(
-                targetValue = when(selectedType) {
-                    ExerciseType.STANDARD -> 0.dp
-                    ExerciseType.SLEEP -> thumbWidth
-                    ExerciseType.STA -> thumbWidth * 2
-                },
-                animationSpec = spring(stiffness = Spring.StiffnessLow),
-                label = "thumbOffset"
-            )
-
-            // Selection indicator
-            Box(
-                modifier = Modifier
-                    .offset(x = offset)
-                    .width(thumbWidth)
-                    .fillMaxHeight()
-                    .background(PureWhite, RoundedCornerShape(24.dp))
-            )
-
-            Row(modifier = Modifier.fillMaxSize()) {
-                ToggleOption(
-                    modifier = Modifier.weight(1f),
-                    text = "Standard",
-                    icon = Icons.Filled.FitnessCenter,
-                    selected = selectedType == ExerciseType.STANDARD,
-                    onClick = { onTypeSelected(ExerciseType.STANDARD) }
-                )
-                ToggleOption(
-                    modifier = Modifier.weight(1f),
-                    text = "Sleep",
-                    icon = Icons.Filled.Hotel,
-                    selected = selectedType == ExerciseType.SLEEP,
-                    onClick = { onTypeSelected(ExerciseType.SLEEP) }
-                )
-                ToggleOption(
-                    modifier = Modifier.weight(1f),
-                    text = "STA",
-                    icon = Icons.Filled.Timer,
-                    selected = selectedType == ExerciseType.STA,
-                    onClick = { onTypeSelected(ExerciseType.STA) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
 fun ToggleOption(
     modifier: Modifier = Modifier,
-    text: String,
+    text: String?,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconDescription: String? = null,
     selected: Boolean,
     onClick: () -> Unit
 ) {
@@ -768,27 +1773,61 @@ fun ToggleOption(
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = text, color = contentColor, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Icon(icon, contentDescription = iconDescription, tint = contentColor, modifier = Modifier.size(20.dp))
+            if (text != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = text, color = contentColor, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
         }
     }
 }
 
 @Composable
-fun DashboardBlock(value: String, title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) {
+fun DashboardBlock(
+    value: String,
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
     Box(
         modifier = modifier
+            .then(if (compact) Modifier.height(62.dp) else Modifier)
             .background(DarkSurface, RoundedCornerShape(12.dp))
             .silverGlow()
-            .padding(16.dp)
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-            Icon(icon, contentDescription = null, tint = LightGray, modifier = Modifier.size(24.dp).align(Alignment.CenterHorizontally))
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(value, color = PureWhite, fontSize = 24.sp, fontWeight = FontWeight.Medium)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(title, color = LightGray, fontSize = 10.sp, letterSpacing = 1.sp)
+        if (compact) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(icon, contentDescription = null, tint = LightGray, modifier = Modifier.size(22.dp))
+                Spacer(modifier = Modifier.width(14.dp))
+                Text(
+                    title,
+                    color = LightGray,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.8.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1
+                )
+                Text(value, color = PureWhite, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            }
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Icon(icon, contentDescription = null, tint = LightGray, modifier = Modifier.size(24.dp).align(Alignment.CenterHorizontally))
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(value, color = PureWhite, fontSize = 24.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    title,
+                    color = LightGray,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    minLines = 1
+                )
+            }
         }
     }
 }

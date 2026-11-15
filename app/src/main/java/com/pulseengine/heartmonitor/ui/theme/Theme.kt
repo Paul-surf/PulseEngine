@@ -20,7 +20,9 @@ private val DarkColorScheme = darkColorScheme(
     secondary = PurpleAccent,
     tertiary = Pink80,
     background = DarkBackground,
-    surface = DarkSurface,
+    surface = UiDesign.ORIGINAL.panelColor,
+    outline = UiDesign.ORIGINAL.outlineColor,
+    outlineVariant = UiDesign.ORIGINAL.outlineColor,
     onPrimary = PureWhite,
     onSecondary = PureWhite,
     onTertiary = PureWhite,
@@ -40,13 +42,18 @@ fun PulseEngineHeartMonitorTheme(
     dynamicColor: Boolean = false, // Disable dynamic color to enforce our theme
     content: @Composable () -> Unit
 ) {
+    val uiDesign = LocalUiDesign.current
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
 
-        darkTheme -> DarkColorScheme
+        darkTheme -> DarkColorScheme.copy(
+            surface = uiDesign.panelColor,
+            outline = uiDesign.outlineColor,
+            outlineVariant = uiDesign.outlineColor
+        )
         else -> LightColorScheme
     }
     val view = LocalView.current

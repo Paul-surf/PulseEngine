@@ -7,9 +7,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,37 +23,48 @@ import android.annotation.SuppressLint
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.animation.core.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
 import androidx.core.content.ContextCompat
 import com.pulseengine.heartmonitor.bluetooth.model.*
 import com.pulseengine.heartmonitor.ui.BleViewModel
 import com.pulseengine.heartmonitor.ui.components.BluetoothAnimation
 import com.pulseengine.heartmonitor.ui.theme.*
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevicesScreen(viewModel: BleViewModel? = null) {
     val context = LocalContext.current
+    val hostView = LocalView.current
     val isScanning by viewModel?.isScanning?.collectAsState(initial = false) ?: remember { mutableStateOf(false) }
     val scannedDevices by viewModel?.scannedDevices?.collectAsState(initial = emptyList()) ?: remember { mutableStateOf(emptyList()) }
     val connectionState by viewModel?.connectionState?.collectAsState(initial = BleConnectionState.DISCONNECTED) ?: remember { mutableStateOf(BleConnectionState.DISCONNECTED) }
     val deviceMetrics by viewModel?.deviceMetrics?.collectAsState(initial = DeviceMetrics()) ?: remember { mutableStateOf(DeviceMetrics()) }
+    val deviceListState = rememberLazyListState()
 
     var selectedCategoryFilter by remember { mutableStateOf<DeviceCategory?>(null) }
     var hasPermissions by remember { mutableStateOf(false) }
 
+    DisposableEffect(hostView) {
+        val previousVerticalScrollbarState = hostView.isVerticalScrollBarEnabled
+        hostView.isVerticalScrollBarEnabled = false
+        onDispose { hostView.isVerticalScrollBarEnabled = previousVerticalScrollbarState }
+    }
+
     val filteredDevices = remember(scannedDevices, selectedCategoryFilter) {
-        if (selectedCategoryFilter == null) scannedDevices
-        else scannedDevices.filter { it.category == selectedCategoryFilter }
+        (if (selectedCategoryFilter == null) scannedDevices
+        else scannedDevices.filter { it.category == selectedCategoryFilter })
+            .sortedWith(
+                compareBy<ScannedDevice> { deviceCategoryPriority(it.category) }
+                    .thenByDescending { it.rssi }
+                    .thenBy { it.name.orEmpty().lowercase(Locale.ROOT) }
+            )
     }
 
     val permissions = remember {
@@ -81,6 +95,10 @@ fun DevicesScreen(viewModel: BleViewModel? = null) {
         hasPermissions = permissions.all {
             ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
         }
+    }
+
+    LaunchedEffect(isScanning, selectedCategoryFilter) {
+        deviceListState.scrollToItem(0)
     }
 
     val animationShown by viewModel?.connectionAnimationShown?.collectAsState() ?: remember { mutableStateOf(false) }
@@ -117,12 +135,6 @@ fun DevicesScreen(viewModel: BleViewModel? = null) {
                 modifier = Modifier.padding(bottom = 16.dp),
                 fontSize = 14.sp
             )
-
-            // Temporary Trace Panel
-            if (connectionState != BleConnectionState.DISCONNECTED) {
-                TracePanel(connectionState, deviceMetrics)
-                Spacer(modifier = Modifier.height(16.dp))
-            }
 
             if (connectionState == BleConnectionState.CONNECTED) {
                 DeviceMetricsCard(metrics = deviceMetrics)
@@ -163,6 +175,7 @@ fun DevicesScreen(viewModel: BleViewModel? = null) {
                 Spacer(modifier = Modifier.height(16.dp))
                 
                 LazyColumn(
+                    state = deviceListState,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -175,36 +188,11 @@ fun DevicesScreen(viewModel: BleViewModel? = null) {
     }
 }
 
-@Composable
-fun TracePanel(state: BleConnectionState, metrics: DeviceMetrics) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color.Black.copy(alpha = 0.5f)),
-        shape = RoundedCornerShape(8.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, RedAccent.copy(alpha = 0.3f))
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text("TRACE LOG", color = RedAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            TraceRow("State", state.name)
-            TraceRow("Subs", metrics.subscriptionStatus.entries.joinToString { "${it.key}:${if(it.value) "OK" else "X"}" }.ifEmpty { "None" })
-            TraceRow("Raw", metrics.lastRawData ?: "Waiting...")
-            TraceRow("HR", "${metrics.heartRate ?: 0} BPM")
-            
-            val time = if (metrics.lastUpdateTime > 0) {
-                SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()).format(Date(metrics.lastUpdateTime))
-            } else "N/A"
-            TraceRow("Last Update", time)
-        }
-    }
-}
-
-@Composable
-fun TraceRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = LightGray, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-        Text(value, color = PureWhite, fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-    }
+private fun deviceCategoryPriority(category: DeviceCategory): Int = when (category) {
+    DeviceCategory.PULSE_OXIMETER -> 0
+    DeviceCategory.HEART_RATE_MONITOR -> 1
+    DeviceCategory.SMART_WATCH -> 2
+    DeviceCategory.UNKNOWN -> 3
 }
 
 fun formatStatus(state: BleConnectionState, animationExploded: Boolean): String {
@@ -223,7 +211,7 @@ fun formatStatus(state: BleConnectionState, animationExploded: Boolean): String 
 @Composable
 fun CategoryFilterRow(selected: DeviceCategory?, onSelect: (DeviceCategory?) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         FilterChip(

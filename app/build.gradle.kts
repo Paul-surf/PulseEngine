@@ -5,6 +5,9 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val pulseApiBaseUrl = providers.gradleProperty("pulseApiBaseUrl").orElse("").get().trimEnd('/')
+val pulseAccessClientId = providers.gradleProperty("pulseAccessClientId").orElse("").get()
+
 android {
     namespace = "com.pulseengine.heartmonitor"
     compileSdk = 34
@@ -17,6 +20,7 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders["appAuthRedirectScheme"] = "com.pulseengine.heartmonitor"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -40,6 +44,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources {
@@ -58,6 +63,8 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.navigation:navigation-compose:2.7.5")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
+    implementation("net.openid:appauth:0.11.1")
     
     // Icons
     implementation("androidx.compose.material:material-icons-extended")
@@ -76,3 +83,14 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+android.defaultConfig.buildConfigField(
+    "String",
+    "PULSE_API_BASE_URL",
+    "\"${pulseApiBaseUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+)
+android.defaultConfig.buildConfigField(
+    "String",
+    "PULSE_ACCESS_CLIENT_ID",
+    "\"${pulseAccessClientId.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+)

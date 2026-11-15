@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -37,11 +38,21 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.pulseengine.heartmonitor.data.ExerciseType
+import com.pulseengine.heartmonitor.data.DiveSplitRecord
 import com.pulseengine.heartmonitor.bluetooth.model.MeasurementType
 import com.pulseengine.heartmonitor.ui.theme.*
 import com.pulseengine.heartmonitor.ui.ExerciseViewModel
+import com.pulseengine.heartmonitor.ui.ExerciseSettingsStore
+import com.pulseengine.heartmonitor.ui.apneaTableSplitLineFractions
+import com.pulseengine.heartmonitor.ui.formatGraphElapsedTime
+import com.pulseengine.heartmonitor.ui.formatGraphYAxisValue
+import com.pulseengine.heartmonitor.ui.graphYAxisStepSize
+import com.pulseengine.heartmonitor.data.ExportFormat
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.shape.CircleShape
@@ -49,19 +60,24 @@ import android.util.Log
 import java.util.*
 
 enum class HistoryFilter {
-    ALL, WORKOUT, SLEEP, STA, FAVORITES
+    ALL, WORKOUT, SLEEP, STA, FAVORITES, CO2, O2, DIVE
 }
 
 data class ExerciseRecord(
     val id: Int,
     val name: String,
     val date: String,
+    val dateMillis: Long = 0L,
     val duration: String,
     val durationSeconds: Long,
     val avgHr: Int,
     val effort: Int,
     val hrData: List<Int> = emptyList(),
     val spo2Data: List<Int> = emptyList(),
+    val recoveryHrData: List<Int> = emptyList(),
+    val recoverySpo2Data: List<Int> = emptyList(),
+    val recoveryDurationSeconds: Long = 0,
+    val apneaTableBreathHoldSplitsSeconds: List<Long> = emptyList(),
     val type: ExerciseType = ExerciseType.STANDARD,
     val isFavorite: Boolean = false,
     val favoriteOrder: Int = 0,
@@ -70,15 +86,25 @@ data class ExerciseRecord(
     val breathUpDurationSeconds: Long = 0,
     val actualBreathHoldSeconds: Long = 0,
     val sessionStartTimestamp: Long = 0,
-    val sessionEndTimestamp: Long = 0
+    val sessionEndTimestamp: Long = 0,
+    val diveLengthMeters: Int = 0,
+    val estimatedDiveLengthMeters: Int = 0,
+    val divePoolLengthMeters: Int = 25,
+    val diveSplits: List<DiveSplitRecord> = emptyList()
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HistoryScreen(viewModel: ExerciseViewModel? = null) {
+fun HistoryScreen(
+    viewModel: ExerciseViewModel? = null,
+    settingsStore: ExerciseSettingsStore? = null,
+    onExport: (ExportFormat) -> Unit = {}
+) {
     var selectedExercise by remember { mutableStateOf<ExerciseRecord?>(null) }
     val allExercises by viewModel?.allExercises?.collectAsState(initial = emptyList()) ?: remember { mutableStateOf(emptyList()) }
     val favoriteExercises by viewModel?.favoriteExercises?.collectAsState(initial = emptyList()) ?: remember { mutableStateOf(emptyList()) }
+    val settings by settingsStore?.settings?.collectAsState() ?: remember { mutableStateOf(emptyMap()) }
+    val isSimplifiedStaGraph = settings[ExerciseType.STA]?.simplifiedStaGraphEnabled ?: true
     
     var currentFilter by remember { mutableStateOf(HistoryFilter.ALL) }
 
@@ -88,6 +114,9 @@ fun HistoryScreen(viewModel: ExerciseViewModel? = null) {
         HistoryFilter.SLEEP -> allExercises.filter { it.type == ExerciseType.SLEEP }
         HistoryFilter.STA -> allExercises.filter { it.type == ExerciseType.STA }
         HistoryFilter.FAVORITES -> favoriteExercises
+        HistoryFilter.CO2 -> allExercises.filter { it.type == ExerciseType.CO2 }
+        HistoryFilter.O2 -> allExercises.filter { it.type == ExerciseType.O2 }
+        HistoryFilter.DIVE -> allExercises.filter { it.type == ExerciseType.DIVE }
     }
 
     LaunchedEffect(allExercises, favoriteExercises) {
@@ -104,11 +133,13 @@ fun HistoryScreen(viewModel: ExerciseViewModel? = null) {
             onFilterChange = { currentFilter = it },
             onExerciseClick = { selectedExercise = it },
             onDeleteExercise = { viewModel?.deleteExercise(it.id) },
-            onUpdateOrder = { id, order -> viewModel?.updateFavoriteOrder(id, order) }
+            onUpdateOrder = { id, order -> viewModel?.updateFavoriteOrder(id, order) },
+            onExport = onExport
         )
     } else {
         ExerciseDetail(
             exercise = selectedExercise!!,
+            isSimplifiedStaGraph = isSimplifiedStaGraph,
             onBack = { selectedExercise = null },
             onUpdate = { name, effort, type -> viewModel?.updateExercise(selectedExercise!!.id, name, effort, type) },
             onToggleFavorite = { id, isFav -> viewModel?.toggleFavorite(id, isFav) }
@@ -121,7 +152,20 @@ fun HistorySegmentedToggle(
     currentFilter: HistoryFilter,
     onFilterChange: (HistoryFilter) -> Unit
 ) {
-    val selectedIndex = currentFilter.ordinal
+    var menuExpanded by remember { mutableStateOf(false) }
+    val selectedFromMenu = currentFilter == HistoryFilter.ALL ||
+        currentFilter == HistoryFilter.CO2 ||
+        currentFilter == HistoryFilter.O2 ||
+        currentFilter == HistoryFilter.SLEEP ||
+        currentFilter == HistoryFilter.DIVE
+    val menuLabel = when (currentFilter) {
+        HistoryFilter.ALL -> "All"
+        HistoryFilter.CO2 -> "CO₂"
+        HistoryFilter.O2 -> "O₂"
+        HistoryFilter.SLEEP -> "Sleep"
+        HistoryFilter.DIVE -> "Dive"
+        else -> null
+    }
 
     Box(
         modifier = Modifier
@@ -132,9 +176,14 @@ fun HistorySegmentedToggle(
             .padding(4.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val thumbWidth = maxWidth / 5
+            val thumbWidth = maxWidth / 4
             val offset by animateDpAsState(
-                targetValue = thumbWidth * selectedIndex,
+                targetValue = when {
+                    selectedFromMenu -> 0.dp
+                    currentFilter == HistoryFilter.WORKOUT -> thumbWidth
+                    currentFilter == HistoryFilter.STA -> thumbWidth * 2
+                    else -> thumbWidth * 3
+                },
                 animationSpec = spring(stiffness = Spring.StiffnessLow),
                 label = "historyThumbOffset"
             )
@@ -148,29 +197,85 @@ fun HistorySegmentedToggle(
             )
 
             Row(modifier = Modifier.fillMaxSize()) {
-                HistoryFilter.values().forEach { filter ->
-                    val icon = when(filter) {
-                        HistoryFilter.ALL -> Icons.Filled.FormatListBulleted
-                        HistoryFilter.WORKOUT -> Icons.Filled.FitnessCenter
-                        HistoryFilter.SLEEP -> Icons.Filled.Hotel
-                        HistoryFilter.STA -> Icons.Filled.Timer
-                        HistoryFilter.FAVORITES -> Icons.Filled.Star
+                HistoryToggleOption(
+                    modifier = Modifier.weight(1f),
+                    text = menuLabel,
+                    icon = Icons.Filled.Menu,
+                    iconDescription = "More history filters",
+                    selected = selectedFromMenu,
+                    onClick = { menuExpanded = true }
+                )
+                HistoryToggleOption(
+                    modifier = Modifier.weight(1f),
+                    text = "Standard",
+                    icon = Icons.Filled.FitnessCenter,
+                    selected = currentFilter == HistoryFilter.WORKOUT,
+                    onClick = { onFilterChange(HistoryFilter.WORKOUT) }
+                )
+                HistoryToggleOption(
+                    modifier = Modifier.weight(1f),
+                    text = "STA",
+                    icon = Icons.Filled.Timer,
+                    selected = currentFilter == HistoryFilter.STA,
+                    onClick = { onFilterChange(HistoryFilter.STA) }
+                )
+                HistoryToggleOption(
+                    modifier = Modifier.weight(1f),
+                    text = "Fav",
+                    icon = Icons.Filled.Star,
+                    selected = currentFilter == HistoryFilter.FAVORITES,
+                    onClick = { onFilterChange(HistoryFilter.FAVORITES) }
+                )
+            }
+
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+                modifier = Modifier
+                    .background(DarkSurface, RoundedCornerShape(12.dp))
+                    .silverGlow()
+                    .border(1.dp, PureWhite.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+            ) {
+                DropdownMenuItem(
+                    text = { Text("All exercises") },
+                    leadingIcon = { Icon(Icons.Filled.FormatListBulleted, contentDescription = null) },
+                    onClick = {
+                        onFilterChange(HistoryFilter.ALL)
+                        menuExpanded = false
                     }
-                    val label = when(filter) {
-                        HistoryFilter.ALL -> "All"
-                        HistoryFilter.WORKOUT -> "Work"
-                        HistoryFilter.SLEEP -> "Sleep"
-                        HistoryFilter.STA -> "STA"
-                        HistoryFilter.FAVORITES -> "Fav"
+                )
+                DropdownMenuItem(
+                    text = { Text("CO₂") },
+                    leadingIcon = { Icon(Icons.Filled.BubbleChart, contentDescription = null) },
+                    onClick = {
+                        onFilterChange(HistoryFilter.CO2)
+                        menuExpanded = false
                     }
-                    HistoryToggleOption(
-                        modifier = Modifier.weight(1f),
-                        text = label,
-                        icon = icon,
-                        selected = currentFilter == filter,
-                        onClick = { onFilterChange(filter) }
-                    )
-                }
+                )
+                DropdownMenuItem(
+                    text = { Text("O₂") },
+                    leadingIcon = { Icon(Icons.Filled.WaterDrop, contentDescription = null) },
+                    onClick = {
+                        onFilterChange(HistoryFilter.O2)
+                        menuExpanded = false
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Sleep") },
+                    leadingIcon = { Icon(Icons.Filled.Hotel, contentDescription = null) },
+                    onClick = {
+                        onFilterChange(HistoryFilter.SLEEP)
+                        menuExpanded = false
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Dive") },
+                    leadingIcon = { Icon(Icons.Filled.Pool, contentDescription = null) },
+                    onClick = {
+                        onFilterChange(HistoryFilter.DIVE)
+                        menuExpanded = false
+                    }
+                )
             }
         }
     }
@@ -179,8 +284,9 @@ fun HistorySegmentedToggle(
 @Composable
 fun HistoryToggleOption(
     modifier: Modifier = Modifier,
-    text: String,
+    text: String?,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconDescription: String? = null,
     selected: Boolean,
     onClick: () -> Unit
 ) {
@@ -199,19 +305,20 @@ fun HistoryToggleOption(
             ),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Icon(
                 imageVector = icon,
-                contentDescription = null,
+                contentDescription = iconDescription,
                 tint = contentColor,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(if (text == null) 20.dp else 16.dp)
             )
-            Text(
-                text = text,
-                color = contentColor,
-                fontWeight = FontWeight.Bold,
-                fontSize = 10.sp
-            )
+            if (text != null) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(text = text, color = contentColor, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+            }
         }
     }
 }
@@ -224,7 +331,8 @@ fun HistoryList(
     onFilterChange: (HistoryFilter) -> Unit,
     onExerciseClick: (ExerciseRecord) -> Unit,
     onDeleteExercise: (ExerciseRecord) -> Unit,
-    onUpdateOrder: (Int, Int) -> Unit = { _, _ -> }
+    onUpdateOrder: (Int, Int) -> Unit = { _, _ -> },
+    onExport: (ExportFormat) -> Unit = {}
 ) {
     val isFavoritesMode = currentFilter == HistoryFilter.FAVORITES
     val localExercises = remember(exercises) { exercises.toMutableStateList() }
@@ -233,15 +341,24 @@ fun HistoryList(
     var draggingItemId by remember { mutableStateOf<Int?>(null) }
     var dragOffset by remember { mutableStateOf(0f) }
     var initialDraggingIndex by remember { mutableStateOf<Int?>(null) }
+    var showExportDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = "Previous Exercises",
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-            color = PureWhite,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Previous Exercises",
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                color = PureWhite
+            )
+            IconButton(onClick = { showExportDialog = true }) {
+                Icon(Icons.Filled.FileDownload, contentDescription = "Export data", tint = PureWhite)
+            }
+        }
 
         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
             HistorySegmentedToggle(currentFilter = currentFilter, onFilterChange = onFilterChange)
@@ -321,6 +438,30 @@ fun HistoryList(
             }
         }
     }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("Export your data", color = PureWhite) },
+            text = { Text("Choose a format. The export includes all saved exercise sessions, sensor samples, and body metrics.", color = LightGray) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExportDialog = false
+                    onExport(ExportFormat.CSV)
+                }) { Text("CSV for Excel", color = RedAccent) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { showExportDialog = false }) { Text("Cancel", color = LightGray) }
+                    TextButton(onClick = {
+                        showExportDialog = false
+                        onExport(ExportFormat.JSON)
+                    }) { Text("JSON", color = RedAccent) }
+                }
+            },
+            containerColor = DarkSurface
+        )
+    }
 }
 
 @Composable
@@ -374,6 +515,9 @@ fun HistoryItem(
                 ExerciseType.STANDARD -> Icons.Filled.FitnessCenter
                 ExerciseType.SLEEP -> Icons.Filled.Hotel
                 ExerciseType.STA -> Icons.Filled.Timer
+                ExerciseType.CO2 -> Icons.Filled.BubbleChart
+                ExerciseType.O2 -> Icons.Filled.WaterDrop
+                ExerciseType.DIVE -> Icons.Filled.Pool
             }
             
             Box(
@@ -403,6 +547,7 @@ fun HistoryItem(
 @Composable
 fun ExerciseDetail(
     exercise: ExerciseRecord,
+    isSimplifiedStaGraph: Boolean = true,
     onBack: () -> Unit,
     onUpdate: (String, Int, ExerciseType) -> Unit,
     onToggleFavorite: (Int, Boolean) -> Unit = { _, _ -> }
@@ -412,24 +557,55 @@ fun ExerciseDetail(
     var editEffort by remember { mutableStateOf(exercise.effort.toFloat()) }
     var editType by remember { mutableStateOf(exercise.type) }
     var showDetailedGraph by remember { mutableStateOf(false) }
+    var detailedGraphIsRecovery by remember { mutableStateOf(false) }
+    var showDiveSplitDetails by remember { mutableStateOf(false) }
     var detailedMetricType by remember { mutableStateOf<MeasurementType>(MeasurementType.HEART_RATE) }
+    val apneaTableSplitSeconds = if (exercise.type in setOf(ExerciseType.CO2, ExerciseType.O2)) {
+        exercise.apneaTableBreathHoldSplitsSeconds
+    } else {
+        emptyList()
+    }
 
     if (showDetailedGraph) {
-        val title = if (detailedMetricType == MeasurementType.HEART_RATE) "Heart Rate Details" else "SpO₂ Details"
+        val hasRecoveryForMetric = when (detailedMetricType) {
+            MeasurementType.HEART_RATE -> exercise.recoveryHrData.isNotEmpty()
+            MeasurementType.SPO2 -> exercise.recoverySpo2Data.isNotEmpty()
+            else -> false
+        }
+        val phaseTitle = if (detailedGraphIsRecovery) "Recovery " else "Breath-Hold "
+        val title = phaseTitle + if (detailedMetricType == MeasurementType.HEART_RATE) "Heart Rate" else "SpO₂"
         val label = if (detailedMetricType == MeasurementType.HEART_RATE) "Pulse (BPM)" else "Oxygen (%)"
-        val data = if (detailedMetricType == MeasurementType.HEART_RATE) exercise.hrData else exercise.spo2Data
+        val data = when {
+            detailedGraphIsRecovery && detailedMetricType == MeasurementType.HEART_RATE -> exercise.recoveryHrData
+            detailedGraphIsRecovery -> exercise.recoverySpo2Data
+            detailedMetricType == MeasurementType.HEART_RATE -> exercise.hrData
+            else -> exercise.spo2Data
+        }
         val color = if (detailedMetricType == MeasurementType.HEART_RATE) RedAccent else Color(0xFF00BFFF)
         val min = if (detailedMetricType == MeasurementType.HEART_RATE) 0f else 50f
+        val graphDuration = when {
+            detailedGraphIsRecovery -> exercise.recoveryDurationSeconds
+            exercise.type == ExerciseType.STA && exercise.actualBreathHoldSeconds > 0 -> exercise.actualBreathHoldSeconds
+            else -> exercise.durationSeconds
+        }
         
         DetailedMetricGraph(
             title = title,
             label = label,
             data = data,
-            durationSeconds = exercise.durationSeconds,
+            durationSeconds = graphDuration,
             accentColor = color,
             minRange = min,
+            splitSeconds = apneaTableSplitSeconds,
+            hasRecoveryOption = isSimplifiedStaGraph && exercise.type == ExerciseType.STA && hasRecoveryForMetric,
+            isRecovery = detailedGraphIsRecovery,
+            onToggleRecovery = { detailedGraphIsRecovery = it },
             onDismiss = { showDetailedGraph = false }
         )
+    }
+
+    if (showDiveSplitDetails) {
+        DiveSplitsDialog(exercise = exercise, onDismiss = { showDiveSplitDetails = false })
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -488,6 +664,8 @@ fun ExerciseDetail(
                     Text("SAVE CHANGES", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, letterSpacing = 1.sp)
                 }
             } else {
+                val breathHoldDurationSeconds = exercise.actualBreathHoldSeconds.takeIf { it > 0L }
+                    ?: exercise.durationSeconds
                 Row(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text(text = "Date: ${exercise.date}", color = LightGray, fontSize = 16.sp)
@@ -499,13 +677,27 @@ fun ExerciseDetail(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(text = "Avg HR: ${exercise.avgHr} bpm", color = RedAccent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    if (exercise.type != ExerciseType.DIVE) {
+                        Text(text = "Avg HR: ${exercise.avgHr} bpm", color = RedAccent, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
                     Text(text = "Effort: ${exercise.effort}/10", color = PureWhite, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
-                
-                // Breath-Up Duration for STA
-                if (exercise.type == ExerciseType.STA && exercise.breathUpDurationSeconds > 0) {
+
+                if (exercise.type == ExerciseType.DIVE) {
+                    Spacer(modifier = Modifier.height(20.dp))
+                    val poolLengthMeters = exercise.divePoolLengthMeters.takeIf { it == 25 || it == 50 } ?: 25
+                    DiveSessionStatsBlock(
+                        diveLengthMeters = exercise.diveLengthMeters,
+                        poolLengthMeters = poolLengthMeters
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
+                    DiveHistorySummary(exercise = exercise, onOpenSplits = { showDiveSplitDetails = true })
+                }
+                
+                if (exercise.type == ExerciseType.STA && exercise.breathUpDurationSeconds > 0 && exercise.recoveryDurationSeconds > 0) {
+                    Spacer(modifier = Modifier.height(12.dp))
                     val buMins = exercise.breathUpDurationSeconds / 60
                     val buSecs = exercise.breathUpDurationSeconds % 60
                     Text(
@@ -514,31 +706,231 @@ fun ExerciseDetail(
                         fontSize = 16.sp
                     )
                 }
+
+                if (exercise.type == ExerciseType.STA) {
+                    Spacer(modifier = Modifier.height(20.dp))
+                    val holdSecs = exercise.actualBreathHoldSeconds.takeIf { it > 0L } ?: exercise.durationSeconds
+                    val holdStr = String.format("%02d:%02d", holdSecs / 60, holdSecs % 60)
+                    
+                    val (rightLabel, rightValue) = if (exercise.recoveryDurationSeconds > 0L) {
+                        val recSecs = exercise.recoveryDurationSeconds
+                        "RECOVERY" to String.format("%02d:%02d", recSecs / 60, recSecs % 60)
+                    } else {
+                        val buSecs = exercise.breathUpDurationSeconds
+                        "BREATH-UP" to String.format("%02d:%02d", buSecs / 60, buSecs % 60)
+                    }
+
+                    SessionStatsBlock(
+                        leftLabel = "BREATH HOLD",
+                        leftValue = holdStr,
+                        rightLabel = rightLabel,
+                        rightValue = rightValue
+                    )
+                }
+
+                if (exercise.type in setOf(ExerciseType.CO2, ExerciseType.O2)) {
+                    Spacer(modifier = Modifier.height(20.dp))
+                    val holdSecs = exercise.actualBreathHoldSeconds.takeIf { it > 0L }
+                        ?: exercise.apneaTableBreathHoldSplitsSeconds.firstOrNull()
+                        ?: 60L
+                    val holdStr = String.format("%02d:%02d", holdSecs / 60, holdSecs % 60)
+                    val difficultyLabel = when {
+                        exercise.effort <= 3 -> "Easy"
+                        exercise.effort <= 6 -> "Normal"
+                        else -> "Hard"
+                    }
+                    SessionStatsBlock(
+                        leftLabel = "ROUND SIZE",
+                        leftValue = holdStr,
+                        rightLabel = "DIFFICULTY",
+                        rightValue = difficultyLabel
+                    )
+                }
                 
                 Spacer(modifier = Modifier.height(32.dp))
                 
-                if (exercise.hrData.isNotEmpty()) {
-                    Text("Pulse (BPM)", color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                if (exercise.type != ExerciseType.STA && exercise.hrData.isNotEmpty()) {
+                    Text(
+                        "Pulse (BPM)",
+                        color = LightGray,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
                     Box(modifier = Modifier.clickable { 
                         detailedMetricType = MeasurementType.HEART_RATE
+                        detailedGraphIsRecovery = false
                         showDetailedGraph = true 
                     }) {
-                        MetricGraphBox(data = exercise.hrData, durationSeconds = exercise.durationSeconds, accentColor = RedAccent)
+                        MetricGraphBox(
+                            data = exercise.hrData,
+                            durationSeconds = breathHoldDurationSeconds,
+                            accentColor = RedAccent,
+                            splitSeconds = apneaTableSplitSeconds
+                        )
+                    }
+                }
+
+                if (exercise.type in setOf(ExerciseType.CO2, ExerciseType.O2)) {
+                    Spacer(modifier = Modifier.height(24.dp))
+                    if (exercise.spo2Data.isNotEmpty()) {
+                        Text("Breath-Hold SpO₂ (%)", color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                        Box(modifier = Modifier.clickable {
+                            detailedMetricType = MeasurementType.SPO2
+                            detailedGraphIsRecovery = false
+                            showDetailedGraph = true
+                        }) {
+                            MetricGraphBox(
+                                data = exercise.spo2Data,
+                                durationSeconds = breathHoldDurationSeconds,
+                                accentColor = Color(0xFF00BFFF),
+                                minRange = 50f,
+                                splitSeconds = apneaTableSplitSeconds
+                            )
+                        }
+                    } else {
+                        Text("No SpO₂ data recorded for this table.", color = LightGray, fontSize = 14.sp)
+                    }
+                    if (apneaTableSplitSeconds.isEmpty()) {
+                        Text(
+                            "Breath-hold round markers were not recorded for this session.",
+                            color = LightGray,
+                            fontSize = 12.sp
+                        )
                     }
                 }
 
                 if (exercise.type == ExerciseType.STA) {
-                    Spacer(modifier = Modifier.height(24.dp))
-                    if (exercise.spo2Data.isNotEmpty()) {
-                        Text("SpO₂ (%)", color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
-                        Box(modifier = Modifier.clickable {
-                            detailedMetricType = MeasurementType.SPO2
-                            showDetailedGraph = true
-                        }) {
-                            MetricGraphBox(data = exercise.spo2Data, durationSeconds = exercise.durationSeconds, accentColor = Color(0xFF00BFFF), minRange = 50f)
+                    if (isSimplifiedStaGraph) {
+                        if (exercise.hrData.isNotEmpty()) {
+                            Text(
+                                "Breath-Hold Pulse (BPM)",
+                                color = LightGray,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                            Box(modifier = Modifier.clickable { 
+                                detailedMetricType = MeasurementType.HEART_RATE
+                                detailedGraphIsRecovery = false
+                                showDetailedGraph = true 
+                            }) {
+                                MetricGraphBox(
+                                    data = exercise.hrData,
+                                    durationSeconds = breathHoldDurationSeconds,
+                                    accentColor = RedAccent
+                                )
+                            }
+                        }
+                        
+                        Spacer(modifier = Modifier.height(24.dp))
+                        if (exercise.spo2Data.isNotEmpty()) {
+                            Text("Breath-Hold SpO₂ (%)", color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            Box(modifier = Modifier.clickable {
+                                detailedMetricType = MeasurementType.SPO2
+                                detailedGraphIsRecovery = false
+                                showDetailedGraph = true
+                            }) {
+                                MetricGraphBox(data = exercise.spo2Data, durationSeconds = breathHoldDurationSeconds, accentColor = Color(0xFF00BFFF), minRange = 50f)
+                            }
+                        } else {
+                            Text("No SpO₂ data recorded for this session.", color = LightGray, fontSize = 14.sp)
                         }
                     } else {
-                        Text("No SpO₂ data recorded for this session.", color = LightGray, fontSize = 14.sp)
+                        // 4 graphs layout for STA (Old version)
+                        var hasRenderedAnyStaGraph = false
+                        
+                        if (exercise.hrData.isNotEmpty()) {
+                            hasRenderedAnyStaGraph = true
+                            Text(
+                                "Breath-Hold Pulse (BPM)",
+                                color = LightGray,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                            Box(modifier = Modifier.clickable { 
+                                detailedMetricType = MeasurementType.HEART_RATE
+                                detailedGraphIsRecovery = false
+                                showDetailedGraph = true 
+                            }) {
+                                MetricGraphBox(
+                                    data = exercise.hrData,
+                                    durationSeconds = breathHoldDurationSeconds,
+                                    accentColor = RedAccent
+                                )
+                            }
+                        }
+
+                        if (exercise.recoveryHrData.isNotEmpty()) {
+                            if (hasRenderedAnyStaGraph) Spacer(modifier = Modifier.height(24.dp))
+                            hasRenderedAnyStaGraph = true
+                            Text(
+                                "Recovery Pulse (BPM)",
+                                color = LightGray,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                            Box(modifier = Modifier.clickable { 
+                                detailedMetricType = MeasurementType.HEART_RATE
+                                detailedGraphIsRecovery = true
+                                showDetailedGraph = true 
+                            }) {
+                                MetricGraphBox(
+                                    data = exercise.recoveryHrData,
+                                    durationSeconds = exercise.recoveryDurationSeconds,
+                                    accentColor = RedAccent
+                                )
+                            }
+                        }
+
+                        if (exercise.spo2Data.isNotEmpty()) {
+                            if (hasRenderedAnyStaGraph) Spacer(modifier = Modifier.height(24.dp))
+                            hasRenderedAnyStaGraph = true
+                            Text(
+                                "Breath-Hold SpO₂ (%)",
+                                color = LightGray,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                            Box(modifier = Modifier.clickable {
+                                detailedMetricType = MeasurementType.SPO2
+                                detailedGraphIsRecovery = false
+                                showDetailedGraph = true
+                            }) {
+                                MetricGraphBox(
+                                    data = exercise.spo2Data,
+                                    durationSeconds = breathHoldDurationSeconds,
+                                    accentColor = Color(0xFF00BFFF),
+                                    minRange = 50f
+                                )
+                            }
+                        }
+
+                        if (exercise.recoverySpo2Data.isNotEmpty()) {
+                            if (hasRenderedAnyStaGraph) Spacer(modifier = Modifier.height(24.dp))
+                            hasRenderedAnyStaGraph = true
+                            Text(
+                                "Recovery SpO₂ (%)",
+                                color = LightGray,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                            Box(modifier = Modifier.clickable {
+                                detailedMetricType = MeasurementType.SPO2
+                                detailedGraphIsRecovery = true
+                                showDetailedGraph = true
+                            }) {
+                                MetricGraphBox(
+                                    data = exercise.recoverySpo2Data,
+                                    durationSeconds = exercise.recoveryDurationSeconds,
+                                    accentColor = Color(0xFF00BFFF),
+                                    minRange = 50f
+                                )
+                            }
+                        }
+
+                        if (exercise.spo2Data.isEmpty() && exercise.recoverySpo2Data.isEmpty()) {
+                            if (hasRenderedAnyStaGraph) Spacer(modifier = Modifier.height(24.dp))
+                            Text("No SpO₂ data recorded for this session.", color = LightGray, fontSize = 14.sp)
+                        }
                     }
                 }
                 
@@ -547,7 +939,9 @@ fun ExerciseDetail(
                     SleepScoreBlock(exercise = exercise)
                 }
 
-                if (exercise.hrData.isEmpty()) {
+                val hasRecoveryData = exercise.recoveryHrData.isNotEmpty() || exercise.recoverySpo2Data.isNotEmpty()
+                if (exercise.hrData.isEmpty() && exercise.spo2Data.isEmpty() &&
+                    (exercise.type != ExerciseType.STA || !hasRecoveryData) && exercise.type != ExerciseType.DIVE) {
                     Box(modifier = Modifier.fillMaxWidth().height(200.dp).background(DarkSurface, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                         Text("No data recorded", color = LightGray)
                     }
@@ -558,16 +952,228 @@ fun ExerciseDetail(
 }
 
 @Composable
-fun MetricGraphBox(data: List<Int>, durationSeconds: Long, accentColor: Color, minRange: Float = 0f) {
-    Column(modifier = Modifier.fillMaxWidth().height(260.dp).padding(vertical = 8.dp)) {
-        Box(modifier = Modifier.weight(1f).fillMaxWidth().background(DarkSurface, RoundedCornerShape(12.dp)).silverGlow()) {
-            MetricGraphContent(data = data, durationSeconds = durationSeconds, accentColor = accentColor, minRange = minRange)
+private fun SessionStatsBlock(
+    leftLabel: String,
+    leftValue: String,
+    rightLabel: String,
+    rightValue: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(DarkSurface, RoundedCornerShape(12.dp))
+            .silverGlow()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(leftLabel, color = LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(leftValue, color = PureWhite, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Box(modifier = Modifier.width(1.dp).height(34.dp).background(LightGray.copy(alpha = 0.3f)))
+        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(rightLabel, color = LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(rightValue, color = PureWhite, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
 @Composable
-fun DetailedMetricGraph(title: String, label: String, data: List<Int>, durationSeconds: Long, accentColor: Color, minRange: Float = 0f, onDismiss: () -> Unit) {
+private fun DiveSessionStatsBlock(diveLengthMeters: Int, poolLengthMeters: Int) {
+    SessionStatsBlock(
+        leftLabel = "DIVE LENGTH",
+        leftValue = "$diveLengthMeters m",
+        rightLabel = "POOL LENGTH",
+        rightValue = "$poolLengthMeters m"
+    )
+}
+
+@Composable
+private fun DiveHistorySummary(exercise: ExerciseRecord, onOpenSplits: () -> Unit) {
+    val splitLengthMeters = exercise.divePoolLengthMeters.takeIf { it == 25 || it == 50 } ?: 25
+    val completedSplits = exercise.diveSplits.filter { it.endedAtWallTouch }
+    val averageSplitSeconds = completedSplits
+        .takeIf { it.isNotEmpty() }
+        ?.map { it.swimDurationMillis / 1000.0 }
+        ?.average()
+    val averageSpeedMetersPerSecond = averageSplitSeconds?.takeIf { it > 0.0 }?.let { splitLengthMeters / it }
+    val wallRotations = exercise.diveSplits.mapNotNull { it.wallRotationMillis }
+    val averageWallRotationSeconds = wallRotations.takeIf { it.isNotEmpty() }?.map { it / 1000.0 }?.average()
+    val totalAverageSpeedMetersPerSecond = if (averageSplitSeconds != null && averageWallRotationSeconds != null) {
+        splitLengthMeters / (averageSplitSeconds + averageWallRotationSeconds)
+    } else {
+        null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onOpenSplits)
+            .background(DarkSurface, RoundedCornerShape(12.dp))
+            .silverGlow()
+            .padding(16.dp)
+    ) {
+        Text("DIVE METRICS", color = PureWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(modifier = Modifier.height(8.dp))
+        if (exercise.estimatedDiveLengthMeters > 0 && exercise.estimatedDiveLengthMeters != exercise.diveLengthMeters) {
+            DiveHistoryMetricRow("Initial estimate", "${exercise.estimatedDiveLengthMeters} m")
+        }
+        DiveHistoryMetricRow(
+            "Average $splitLengthMeters m split",
+            averageSplitSeconds?.let { "${String.format(Locale.US, "%.2f", it)} seconds" } ?: "No wall touches"
+        )
+        DiveHistoryMetricRow(
+            "Estimated swim speed",
+            averageSpeedMetersPerSecond?.let { "${String.format(Locale.US, "%.2f", it)} m/s" } ?: "No split estimate"
+        )
+        DiveHistoryMetricRow(
+            "Total speed average",
+            totalAverageSpeedMetersPerSecond?.let { "${String.format(Locale.US, "%.2f", it)} m/s" }
+                ?: "No wall rotation recorded"
+        )
+        DiveHistoryMetricRow(
+            "Average wall rotation",
+            averageWallRotationSeconds?.let { "${String.format(Locale.US, "%.2f", it)} seconds" } ?: "No push-off recorded"
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("VIEW DIVE SPLITS", color = RedAccent, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("${exercise.diveSplits.size}  ›", color = PureWhite, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+private fun DiveHistoryMetricRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = LightGray, fontSize = 13.sp)
+        Text(value, color = PureWhite, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun DiveSplitsDialog(exercise: ExerciseRecord, onDismiss: () -> Unit) {
+    val splitLengthMeters = exercise.divePoolLengthMeters.takeIf { it == 25 || it == 50 } ?: 25
+    val completeWallSplits = exercise.diveSplits.count { it.endedAtWallTouch }
+    val finalPartialDistance = (exercise.diveLengthMeters - completeWallSplits * splitLengthMeters).coerceAtLeast(0)
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.78f).padding(16.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = DarkBackground
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Dive splits", color = PureWhite, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = LightGray)
+                    }
+                }
+                Text(
+                    "Each split runs from exercise start or push-off to the next wall touch or dive end.",
+                    color = LightGray,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+                if (exercise.diveSplits.isEmpty()) {
+                    Text("No split data was recorded for this dive.", color = LightGray)
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        exercise.diveSplits.forEachIndexed { index, split ->
+                            val splitDistanceMeters = if (split.endedAtWallTouch) {
+                                splitLengthMeters
+                            } else {
+                                finalPartialDistance
+                            }
+                            val durationSeconds = split.swimDurationMillis / 1000.0
+                            val speed = if (durationSeconds > 0.0 && splitDistanceMeters > 0) {
+                                splitDistanceMeters / durationSeconds
+                            } else {
+                                null
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(DarkSurface, RoundedCornerShape(12.dp))
+                                    .silverGlow()
+                                    .padding(14.dp)
+                            ) {
+                                Text(
+                                    if (split.endedAtWallTouch) "Split ${index + 1} · ${splitLengthMeters} m" else "Final split · ${splitDistanceMeters} m estimated",
+                                    color = PureWhite,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                DiveHistoryMetricRow("Swim duration", "${String.format(Locale.US, "%.2f", durationSeconds)} seconds")
+                                DiveHistoryMetricRow(
+                                    "Speed estimate",
+                                    speed?.let { "${String.format(Locale.US, "%.2f", it)} m/s" } ?: "Unavailable"
+                                )
+                                DiveHistoryMetricRow(
+                                    "Wall rotation",
+                                    split.wallRotationMillis?.let { "${String.format(Locale.US, "%.2f", it / 1000.0)} seconds" }
+                                        ?: if (split.endedAtWallTouch) "Not recorded" else "Dive ended during split"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MetricGraphBox(
+    data: List<Int>,
+    durationSeconds: Long,
+    accentColor: Color,
+    minRange: Float = 0f,
+    splitSeconds: List<Long> = emptyList()
+) {
+    Column(modifier = Modifier.fillMaxWidth().height(260.dp).padding(vertical = 8.dp)) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth().background(DarkSurface, RoundedCornerShape(12.dp)).silverGlow()) {
+            MetricGraphContent(data = data, durationSeconds = durationSeconds, accentColor = accentColor, minRange = minRange, splitSeconds = splitSeconds)
+        }
+    }
+}
+
+@Composable
+fun DetailedMetricGraph(
+    title: String,
+    label: String,
+    data: List<Int>,
+    durationSeconds: Long,
+    accentColor: Color,
+    minRange: Float = 0f,
+    splitSeconds: List<Long> = emptyList(),
+    hasRecoveryOption: Boolean = false,
+    isRecovery: Boolean = false,
+    onToggleRecovery: (Boolean) -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    var graphZoom by remember(data, title) { mutableFloatStateOf(1f) }
+    val graphScrollState = rememberScrollState()
     val stats = remember(data) {
         if (data.isEmpty()) null
         else object {
@@ -580,9 +1186,44 @@ fun DetailedMetricGraph(title: String, label: String, data: List<Int>, durationS
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.7f).padding(16.dp), shape = RoundedCornerShape(16.dp), color = DarkBackground) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, color = PureWhite, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, color = PureWhite, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close", tint = LightGray) }
+                }
+
+                if (hasRecoveryOption) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                            .height(38.dp)
+                            .background(DarkSurface, RoundedCornerShape(19.dp))
+                            .silverGlow()
+                            .padding(3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (!isRecovery) accentColor else Color.Transparent)
+                                .clickable { onToggleRecovery(false) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Active STA", color = if (!isRecovery) PureWhite else LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (isRecovery) accentColor else Color.Transparent)
+                                .clickable { onToggleRecovery(true) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Recovery", color = if (isRecovery) PureWhite else LightGray, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
                 
                 stats?.let {
@@ -595,19 +1236,58 @@ fun DetailedMetricGraph(title: String, label: String, data: List<Int>, durationS
 
                 Text(label, color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
                 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth().background(DarkSurface, RoundedCornerShape(12.dp)).silverGlow()) {
-                    Box(modifier = Modifier.fillMaxSize().padding(start = 48.dp).horizontalScroll(rememberScrollState())) {
-                        val maxAllowedWidth = 30000.dp
-                        val graphWidth = maxOf(800.dp, minOf(maxAllowedWidth, (data.size * 10).dp))
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(DarkSurface, RoundedCornerShape(12.dp))
+                        .silverGlow()
+                        .pointerInput(data, title) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                do {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.count { it.pressed } >= 2) {
+                                        val zoomChange = event.calculateZoom()
+                                        if (zoomChange.isFinite() && kotlin.math.abs(zoomChange - 1f) > 0.001f) {
+                                            graphZoom = (graphZoom * zoomChange).coerceIn(0.5f, 4f)
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        }
+                ) {
+                    val chartViewportWidth = (maxWidth - 48.dp).coerceAtLeast(1.dp)
+                    val baseGraphWidth = maxOf(chartViewportWidth, (data.size * 6).dp).coerceAtMost(30000.dp)
+                    val graphWidth = (baseGraphWidth * graphZoom).coerceIn(chartViewportWidth, 60000.dp)
+                    Box(modifier = Modifier.fillMaxSize().padding(start = 48.dp).horizontalScroll(graphScrollState)) {
                         Box(modifier = Modifier.width(graphWidth).fillMaxHeight()) {
-                            MetricGraphContent(data = data, durationSeconds = durationSeconds, accentColor = accentColor, drawYText = false, isDetailed = true, minRange = minRange)
+                            MetricGraphContent(
+                                data = data,
+                                durationSeconds = durationSeconds,
+                                accentColor = accentColor,
+                                drawYText = false,
+                                isDetailed = true,
+                                minRange = minRange,
+                                splitSeconds = splitSeconds,
+                                zoomLevel = graphZoom,
+                                showExactSeconds = graphZoom > 1f
+                            )
                         }
                     }
                     Box(modifier = Modifier.align(Alignment.CenterStart).width(48.dp).fillMaxHeight()) {
-                        MetricYAxis(data = data, accentColor = accentColor, minRange = minRange, isDetailed = true)
+                        MetricYAxis(data = data, accentColor = accentColor, minRange = minRange, isDetailed = true, zoomLevel = graphZoom)
                     }
                 }
-                Text(text = "Time", color = LightGray, fontSize = 12.sp, modifier = Modifier.align(Alignment.End).padding(top = 8.dp, end = 8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = "Time (elapsed seconds)", color = LightGray, fontSize = 12.sp)
+                    Text(text = "Pinch to zoom · ${(graphZoom * 100).toInt()}%", color = LightGray, fontSize = 11.sp)
+                }
                 Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(containerColor = RedAccent), modifier = Modifier.align(Alignment.End).padding(top = 16.dp)) {
                     Text("CLOSE", fontWeight = FontWeight.Bold)
                 }
@@ -625,7 +1305,13 @@ fun StatItem(label: String, value: String, color: Color) {
 }
 
 @Composable
-fun MetricYAxis(data: List<Int>, accentColor: Color, minRange: Float = 0f, isDetailed: Boolean = false) {
+fun MetricYAxis(
+    data: List<Int>,
+    accentColor: Color,
+    minRange: Float = 0f,
+    isDetailed: Boolean = false,
+    zoomLevel: Float = 1f
+) {
     val isSpo2 = accentColor == Color(0xFF00BFFF)
     val validatedData = data.filter { if (isSpo2) it in 50..100 else it > 0 }
     if (validatedData.size < 2) return
@@ -656,24 +1342,31 @@ fun MetricYAxis(data: List<Int>, accentColor: Color, minRange: Float = 0f, isDet
     Canvas(modifier = Modifier.fillMaxSize()) {
         val paddingTop = 16.dp.toPx(); val paddingBottom = 40.dp.toPx()
         val height = size.height - paddingBottom - paddingTop
-        val stepSize = if (isDetailed) {
-            val ideal = range / 5f
-            when { ideal <= 2f -> 2f; ideal <= 5f -> 5f; ideal <= 10f -> 10f; else -> 20f }
-        } else if (isSpo2) 5f else 10f
+        val stepSize = graphYAxisStepSize(range, isDetailed, isSpo2, zoomLevel)
         
         val numberOfSteps = (range / stepSize).toInt()
         for (i in 0..numberOfSteps) {
             val value = min + (i * stepSize)
             if (value > max) continue
             val y = paddingTop + height - (height * ((value - min) / range))
-            drawText(textMeasurer = textMeasurer, text = value.toInt().toString(), style = TextStyle(color = LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold), topLeft = Offset(8.dp.toPx(), y - 8.dp.toPx()))
+            drawText(textMeasurer = textMeasurer, text = formatGraphYAxisValue(value), style = TextStyle(color = LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold), topLeft = Offset(8.dp.toPx(), y - 8.dp.toPx()))
         }
         drawLine(color = LightGray, start = Offset(size.width, paddingTop), end = Offset(size.width, paddingTop + height), strokeWidth = 2.dp.toPx())
     }
 }
 
 @Composable
-fun MetricGraphContent(data: List<Int>, durationSeconds: Long, accentColor: Color, drawYText: Boolean = true, isDetailed: Boolean = false, minRange: Float = 0f) {
+fun MetricGraphContent(
+    data: List<Int>,
+    durationSeconds: Long,
+    accentColor: Color,
+    drawYText: Boolean = true,
+    isDetailed: Boolean = false,
+    minRange: Float = 0f,
+    splitSeconds: List<Long> = emptyList(),
+    zoomLevel: Float = 1f,
+    showExactSeconds: Boolean = false
+) {
     val isSpo2 = accentColor == Color(0xFF00BFFF)
     val validatedData = data.filter { if (isSpo2) it in 50..100 else it > 0 }
 
@@ -715,29 +1408,53 @@ fun MetricGraphContent(data: List<Int>, durationSeconds: Long, accentColor: Colo
         val width = size.width - paddingStart - paddingEnd; val height = size.height - paddingBottom - paddingTop
         if (width <= 0f || height <= 0f) return@Canvas
         translate(left = paddingStart, top = paddingTop) {
-            val stepSize = if (isDetailed) {
-                val ideal = range / 5f
-                when { ideal <= 2f -> 2f; ideal <= 5f -> 5f; ideal <= 10f -> 10f; else -> 20f }
-            } else if (isSpo2) 5f else { 
-                val ideal = range / 4f
-                when { ideal <= 7.5f -> 5f; ideal <= 15f -> 10f; ideal <= 30f -> 20f; else -> 40f }
-            }
+            val stepSize = graphYAxisStepSize(range, isDetailed, isSpo2, zoomLevel)
             val numberOfSteps = (range / stepSize).toInt()
             for (i in 0..numberOfSteps) {
                 val value = min + (i * stepSize); if (value > max) continue
                 val y = height - (height * ((value - min) / range))
                 drawLine(color = LightGray.copy(alpha = 0.5f), start = Offset(0f, y), end = Offset(width, y), strokeWidth = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)))
-                if (drawYText) drawText(textMeasurer = textMeasurer, text = value.toInt().toString(), style = TextStyle(color = LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold), topLeft = Offset(-paddingStart + 4.dp.toPx(), y - 8.dp.toPx()))
+                if (drawYText) drawText(textMeasurer = textMeasurer, text = formatGraphYAxisValue(value), style = TextStyle(color = LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold), topLeft = Offset(-paddingStart + 4.dp.toPx(), y - 8.dp.toPx()))
             }
             drawLine(color = LightGray, start = Offset(0f, height), end = Offset(width, height), strokeWidth = 2.dp.toPx())
-            if (durationSeconds > 0) {
-                val targetTicks = 5; val stepSeconds = (durationSeconds / (targetTicks - 1)).coerceAtLeast(1)
-                for (i in 0 until targetTicks) {
-                    val tickSeconds = i * stepSeconds; if (tickSeconds > durationSeconds) break
-                    val x = width * (tickSeconds.toFloat() / durationSeconds)
-                    val label = if (tickSeconds < 60) "${tickSeconds}s" else "${tickSeconds / 60}m"
+            if (durationSeconds > 0L) {
+                val targetIntervals = (width / 88.dp.toPx()).toInt().coerceIn(1, 11)
+                val minimumInterval = if (!showExactSeconds && durationSeconds >= 60L) 60L else 1L
+                val approximateInterval = kotlin.math.ceil(durationSeconds.toDouble() / targetIntervals).toLong().coerceAtLeast(minimumInterval)
+                val niceIntervals = listOf(
+                    1L, 2L, 5L, 10L, 15L, 30L, 60L, 120L, 300L, 600L, 900L, 1800L,
+                    3600L, 7200L, 14400L, 28800L, 43200L, 86400L
+                )
+                val tickInterval = niceIntervals.firstOrNull { it >= approximateInterval } ?: approximateInterval
+                val tickSeconds = mutableListOf(0L)
+                var nextTick = tickInterval
+                while (nextTick < durationSeconds) {
+                    tickSeconds += nextTick
+                    nextTick += tickInterval
+                }
+                if (tickSeconds.last() != durationSeconds) tickSeconds += durationSeconds
+
+                // Keep the exact end time, dropping a nearby interior tick when its label would collide.
+                while (tickSeconds.size > 2) {
+                    val lastIntervalPx = width * (durationSeconds - tickSeconds[tickSeconds.lastIndex - 1]).toFloat() / durationSeconds
+                    if (lastIntervalPx >= 60.dp.toPx()) break
+                    tickSeconds.removeAt(tickSeconds.lastIndex - 1)
+                }
+
+                tickSeconds.forEachIndexed { index, elapsedSeconds ->
+                    val x = width * (elapsedSeconds.toFloat() / durationSeconds)
+                    val label = formatGraphElapsedTime(
+                        totalSeconds = elapsedSeconds,
+                        isEndTick = index == tickSeconds.lastIndex,
+                        showExactSeconds = showExactSeconds
+                    )
                     val textLayoutResult = textMeasurer.measure(label, TextStyle(color = LightGray, fontSize = 10.sp))
-                    drawText(textLayoutResult, topLeft = Offset(x - textLayoutResult.size.width / 2f, height + 8.dp.toPx()))
+                    val labelLeft = when (index) {
+                        0 -> x
+                        tickSeconds.lastIndex -> x - textLayoutResult.size.width
+                        else -> x - textLayoutResult.size.width / 2f
+                    }.coerceIn(0f, (width - textLayoutResult.size.width).coerceAtLeast(0f))
+                    drawText(textLayoutResult, topLeft = Offset(labelLeft, height + 8.dp.toPx()))
                 }
             }
             val displayData = if (!isDetailed && validatedData.size > 200) { val factor = (validatedData.size / 200).coerceAtLeast(1); validatedData.filterIndexed { i, _ -> i % factor == 0 } } else validatedData
@@ -758,6 +1475,27 @@ fun MetricGraphContent(data: List<Int>, durationSeconds: Long, accentColor: Colo
             }
             drawPath(path = fillPath, brush = Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.4f), Color.Transparent), 0f, height))
             drawPath(path = path, color = accentColor, style = Stroke(width = 3.dp.toPx()))
+
+            // Draw table round markers above the plotted data so they remain visible on O₂ graphs.
+            apneaTableSplitLineFractions(durationSeconds, splitSeconds).forEachIndexed { index, splitFraction ->
+                val splitX = width * splitFraction
+                drawLine(
+                    color = GoldAccent,
+                    start = Offset(splitX, 16.dp.toPx()),
+                    end = Offset(splitX, height),
+                    strokeWidth = 2.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+                )
+                val roundLabel = textMeasurer.measure(
+                    (index + 1).toString(),
+                    TextStyle(color = DarkBackground, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                )
+                drawCircle(color = GoldAccent, radius = 8.dp.toPx(), center = Offset(splitX, 8.dp.toPx()))
+                drawText(
+                    textLayoutResult = roundLabel,
+                    topLeft = Offset(splitX - roundLabel.size.width / 2f, 8.dp.toPx() - roundLabel.size.height / 2f)
+                )
+            }
 
             // Min/Max Markers for detailed view
             if (isDetailed && points.isNotEmpty()) {

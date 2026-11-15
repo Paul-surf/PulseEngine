@@ -1,24 +1,28 @@
 package com.pulseengine.heartmonitor.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.pulseengine.heartmonitor.data.BiologicalSex
 import com.pulseengine.heartmonitor.data.BodyMetricsDao
 import com.pulseengine.heartmonitor.data.BodyMetricsEntity
+import com.pulseengine.heartmonitor.sync.CloudSyncScheduler
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlin.math.log10
 import kotlin.math.pow
 
-class BodyViewModel(private val dao: BodyMetricsDao) : ViewModel() {
+class BodyViewModel(private val dao: BodyMetricsDao, private val appContext: Context) : ViewModel() {
 
     val metrics: StateFlow<BodyMetricsEntity?> = dao.getBodyMetrics()
         .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     fun updateMetrics(newMetrics: BodyMetricsEntity) {
         viewModelScope.launch {
-            dao.updateBodyMetrics(newMetrics)
+            val now = System.currentTimeMillis()
+            dao.updateBodyMetrics(newMetrics.copy(syncUpdatedAtMillis = now, syncDirty = true))
+            CloudSyncScheduler.enqueue(appContext)
         }
     }
 
@@ -80,11 +84,14 @@ class BodyViewModel(private val dao: BodyMetricsDao) : ViewModel() {
     }
 }
 
-class BodyViewModelFactory(private val dao: BodyMetricsDao) : ViewModelProvider.Factory {
+class BodyViewModelFactory(
+    private val dao: BodyMetricsDao,
+    private val appContext: Context
+) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(BodyViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return BodyViewModel(dao) as T
+            return BodyViewModel(dao, appContext) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

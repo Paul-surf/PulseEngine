@@ -1,6 +1,6 @@
 # Pulse Engine — Android Heart Rate & Fitness Monitor
 
-Pulse Engine is a native Android application built for real-time heart rate monitoring, pulse oximetry tracking, and workout performance analytics. Designed around a high-contrast **"Dark Tech / Cyber-Performance"** aesthetic, it interfaces directly with Bluetooth Low Energy (BLE) sensors to stream live biometrics, record training sessions, render real-time wave Canvas graphs, and calculate health indicators locally on-device.
+Pulse Engine is a native Android application engineered for real-time heart rate monitoring, pulse oximetry tracking, advanced workout performance analytics, freediving breath-hold training, and automated cloud synchronization. Designed with a high-contrast **"Dark Tech / Cyber-Performance"** aesthetic, Pulse Engine interfaces directly with Bluetooth Low Energy (BLE) sensors to stream live biometrics, record training sessions, render real-time Canvas wave graphs, track personal records, and calculate health indicators locally on-device.
 
 ---
 
@@ -9,95 +9,133 @@ Pulse Engine is a native Android application built for real-time heart rate moni
 - [Architecture & Source Tree](#-architecture--source-tree)
 - [Tech Stack & Key Dependencies](#-tech-stack--key-dependencies)
 - [End-to-End Data Flow](#-end-to-end-data-flow)
-- [Database Architecture & Persistence](#-database-architecture--persistence)
-- [Biometric Sampling & Graph Alignment](#-biometric-sampling--graph-alignment)
-- [BLE Protocol & Device Support](#-ble-protocol--device-support)
+- [Database Schema & Persistence](#-database-schema--persistence)
+- [BLE Protocol & GATT State Machine](#-ble-protocol--gatt-state-machine)
+- [Cloud Sync & Authentication](#-cloud-sync--authentication)
+- [Audio Cues & Text-to-Speech](#-audio-cues--text-to-speech)
 - [Android Permissions](#-android-permissions)
 - [Build, Setup & Physical Device Testing](#-build-setup--physical-device-testing)
 - [Automated Tests & Coverage](#-automated-tests--coverage)
-- [Troubleshooting & Known Limitations](#-troubleshooting--known-limitations)
-- [Safety & Privacy Disclaimer](#-safety--privacy-disclaimer)
-- [Documentation Index & Corrections](#-documentation-index--corrections)
+- [Safety, Privacy & Medical Disclaimer](#-safety-privacy--medical-disclaimer)
 
 ---
 
 ## ⚡ Features
 
-- **BLE Sensor Scanning & Categorization**: Discovers and categorizes Bluetooth LE biometrics devices into Heart Rate Monitors (e.g., Garmin HRM-200, Polar H10), Pulse Oximeters (e.g., ChoiceMMed / Medisana), and Smartwatches, sorted by RSSI signal strength.
-- **Robust GATT Connection State Machine**: Managed sequential handshake queue (`gattCommandQueue`), CCCD notification subscriptions, automatic keep-alive writes for proprietary pulse oximeters, and timeout fallbacks to prevent GATT busy (`0x85` / `133`) crashes.
-- **Multi-Mode Exercise Tracking**:
-  - **Standard Workout**: Continuous live heart rate tracking with a 20-second rolling Canvas wave graph featuring red gradient fills and glow effects.
-  - **Sleep Tracking**: Overnight heart rate recording with resting heart rate (RHR), stability variance analysis, and a calculated 0–100 Sleep Score.
-  - **Static Apnea (STA)**: Freediving breath-hold mode with configurable breath-up countdown overlay (30s to 5m), synchronized 1:1 HR/SpO₂ recording, and dual-arc progress gauge.
-- **Background Foreground Service**: `TrackingService` keeps recording alive even when the app is minimized, displaying an ongoing status notification with Android 14 `health` and `connectedDevice` service types.
-- **Session History & Full-Screen Visualizations**: Session persistence with category filtering (All, Workout, Sleep, STA, Favorites), swipe-to-dismiss deletion, long-press favorite reordering, workout effort rating (1–10 slider), custom workout naming, and interactive full-screen metric graph modals with min/max callouts.
-- **Body Composition Analytics**: Profile tracking for age, height, weight, sex, BMI category formatting (Underweight, Normal, Overweight, Obese), and US Navy Body Fat % estimation (utilizing optional waist, neck, and hip circumferences) with Metric and Imperial formatting support.
-- **Dark Tech UI Engine**: Dynamic dot-grid wave background canvas (`DotGridBackground`), custom silver/gold inner card glow modifiers (`silverGlow`, `goldGlow`), and animated Bluetooth connection transitions.
+### 1. BLE Sensor Scanning & Gatt Connection Management
+- **Intelligent Device Discovery**: Discovers and categorizes Bluetooth LE biometric peripherals into Heart Rate Monitors (e.g., Garmin HRM-200, Polar H10), Pulse Oximeters (e.g., ChoiceMMed / Medisana), and Smartwatches, sorted dynamically by RSSI signal strength.
+- **Robust GATT State Machine**: Implements a serialized command queue (`gattCommandQueue`), automated CCCD notification subscriptions, keep-alive write workarounds for proprietary pulse oximeters, and timeout fallbacks to prevent GATT busy (`0x85` / `133`) connection drops.
+
+### 2. Multi-Mode Exercise Tracking
+- **Standard Workout**: Continuous live heart rate streaming with a 20-second rolling Canvas wave graph featuring dynamic red gradient fills and glow effects.
+- **Sleep Tracking**: Overnight heart rate recording with resting heart rate (RHR), stability variance analysis, and a calculated 0–100 Sleep Score.
+- **Static Apnea (STA)**: Freediving breath-hold mode featuring a configurable breath-up countdown overlay (30s to 5m), synchronized 1:1 HR/SpO₂ recording, and dual-arc progress gauge.
+
+### 3. Persistent Background Foreground Service
+- `TrackingService` keeps recording active even when the app is minimized or the screen locks, displaying an ongoing status notification complying with Android 14+ `health` and `connectedDevice` foreground service types.
+
+### 4. Session History & Full-Screen Visualizations
+- Complete local session persistence with category filtering (All, Workout, Sleep, STA, Favorites), swipe-to-dismiss deletion, long-press favorite reordering, workout effort rating (1–10 slider), custom session naming, and interactive full-screen metric graph modals with min/max callouts.
+
+### 5. Body Composition Analytics
+- Profile tracking for age, height, weight, sex, BMI category formatting (Underweight, Normal, Overweight, Obese), and US Navy Body Fat % estimation (utilizing optional waist, neck, and hip circumferences) with Metric and Imperial unit conversion support.
+
+### 6. Personal Records & Achievement Rules
+- Automated evaluation of personal records (Max BPM, Min RHR, Max SpO₂, Longest Workout, Max STA Breath-hold) across historical sessions with badges and milestone celebration triggers.
+
+### 7. Audio Cues & Text-to-Speech (TTS)
+- Real-time auditory feedback during workouts and breath-hold sessions, announcing elapsed time milestones, heart rate thresholds, and STA breath-hold countdown phases using Android's TextToSpeech engine and synthesized tone generator.
+
+### 8. Cloud Synchronization & OAuth2 Authentication
+- Secure OAuth2 / OpenID Connect authentication via AppAuth integration and automated background synchronization powered by WorkManager (`CloudSyncWorker`), syncing local workouts and biometrics to a remote Pulse API backend.
+
+### 9. Dark Tech UI Engine
+- Dynamic dot-grid wave background canvas (`DotGridBackground`), custom silver/gold inner card glow modifiers (`silverGlow`, `goldGlow`), and animated Bluetooth connection state transitions.
 
 ---
 
 ## 🏗 Architecture & Source Tree
 
-Pulse Engine follows a reactive **MVVM (Model-View-ViewModel)** architecture built with Jetpack Compose and Kotlin Coroutines/Flow.
+Pulse Engine follows a robust **MVVM (Model-View-ViewModel)** architectural pattern built with Jetpack Compose, Kotlin Coroutines, StateFlows, and Room Database.
 
 ```
 Pulse Engine/
 ├── app/
-│   ├── build.gradle.kts                # Application build configuration (SDK 34, Java 17, Dependencies)
+│   ├── build.gradle.kts                # Application build configuration (SDK 34, Java 17, KSP, Compose)
 │   └── src/main/
-│       ├── AndroidManifest.xml          # Permissions, Activity, and TrackingService configuration
+│       ├── AndroidManifest.xml          # Permissions, foreground service, and AppAuth redirect schema
 │       └── java/com/pulseengine/heartmonitor/
-│           ├── MainActivity.kt          # Main activity entry point & ViewModel initialization
-│           ├── AppNavigation.kt         # Navigation graph and bottom navigation bar
+│           ├── MainActivity.kt          # App entry point, edge-to-edge setup & ViewModel initialization
+│           ├── AppNavigation.kt         # Navigation graph and bottom navigation bar routing
 │           ├── bluetooth/
-│           │   ├── README.md            # Deep-dive BLE research doc
+│           │   ├── README.md            # BLE subsystem deep-dive documentation
 │           │   ├── connection/
-│           │   │   └── BleConnectionManager.kt # GATT state machine & queue management
+│           │   │   └── BleConnectionManager.kt # GATT connection state machine & command queue
 │           │   ├── model/
-│           │   │   └── BleModels.kt     # Connection states, device categories, and metrics data classes
+│           │   │   └── BleModels.kt     # BLE device models, connection states & biometric data classes
 │           │   ├── parser/
-│           │   │   ├── BleParser.kt     # Parser interface
-│           │   │   ├── HeartRateParser.kt   # Standard HRP (0x2A37) parser
+│           │   │   ├── BleParser.kt     # Byte array parser interface
+│           │   │   ├── HeartRateParser.kt   # Standard Heart Rate Service (0x2A37) parser
 │           │   │   ├── PulseOximeterParser.kt # PLX SFLOAT (0x2A5E/0x2A5F) parser
-│           │   │   └── DeviceInfoParser.kt  # Battery & Device Info parser
+│           │   │   └── DeviceInfoParser.kt  # Battery level & Device Information Service parser
 │           │   ├── repository/
-│           │   │   └── BleRepository.kt # Central BLE orchestration layer
+│           │   │   └── BleRepository.kt # Central BLE scanning and connection orchestrator
 │           │   ├── scanner/
-│           │   │   └── BleScanner.kt    # BLE scanner using ScanFilter UUID matching
+│           │   │   └── BleScanner.kt    # BLE scanner utilizing ScanFilter UUID matching
 │           │   └── util/
-│           │       ├── BleLogger.kt     # Unified logging utility
-│           │       └── BleUuids.kt      # Standard SIG & proprietary UUID constants
+│           │       ├── BleLogger.kt     # Centralized logcat utility for BLE traces
+│           │       └── BleUuids.kt      # SIG-standard and proprietary UUID constants
 │           ├── data/
-│           │   ├── AppDatabase.kt       # Room Database (v7, pulse_engine_database)
-│           │   ├── BodyMetricsDao.kt    # DAO for user profile & body metrics
-│           │   ├── BodyMetricsEntity.kt # Entity for body composition data (single profile id=0)
-│           │   ├── Converters.kt        # Room TypeConverters (List<Int>, Enums)
-│           │   ├── ExerciseDao.kt       # DAO for workout exercise sessions
-│           │   └── ExerciseEntity.kt    # Entity for workout sessions and biometrics arrays
+│           │   ├── AppDatabase.kt       # Room Database configuration & migrations
+│           │   ├── BodyMetricsEntity.kt # Entity for user profile & body composition metrics
+│           │   ├── Converters.kt        # Room TypeConverters for lists and enums
+│           │   ├── DataExport.kt        # JSON/CSV export utility for workout sessions
+│           │   ├── ExerciseDao.kt       # DAO for querying workout sessions and biometrics
+│           │   ├── ExerciseEntity.kt    # Entity representing recorded workout/sleep/STA sessions
+│           │   ├── PendingExerciseDeletionEntity.kt # Sync tracking for remote deletions
+│           │   └── PersonalRecordEntity.kt # Entity tracking personal milestones & records
 │           ├── service/
-│           │   └── TrackingService.kt   # Android Foreground Service for persistent recording
+│           │   └── TrackingService.kt   # Foreground service ensuring uninterrupted background recording
+│           ├── sync/
+│           │   ├── CloudAuthManager.kt  # AppAuth OAuth2 login, token exchange & refresh
+│           │   ├── CloudAuthStore.kt    # Encrypted / SharedPreferences token persistence
+│           │   ├── CloudConfig.kt       # API endpoints and client configuration
+│           │   ├── CloudPayloads.kt     # DTO payload models for backend sync
+│           │   ├── CloudSyncScheduler.kt# WorkManager periodic sync scheduler
+│           │   └── CloudSyncWorker.kt   # Worker executing bi-directional cloud sync
 │           └── ui/
-│               ├── BleViewModel.kt      # State management for scanner & connected biometrics
-│               ├── BodyViewModel.kt     # BMI & US Navy body fat calculation logic
-│               ├── ExerciseViewModel.kt # Workout timer, live HR/SpO2 arrays, and DB saving
+│               ├── BleViewModel.kt      # State management for BLE scanner and connected devices
+│               ├── BodyViewModel.kt     # State management for body composition and Navy fat calculations
+│               ├── ExerciseAudioCuePlayer.kt # Audio tone generator for countdowns & cues
+│               ├── ExerciseGraphLogic.kt# Math & scaling logic for canvas heart rate wave graphs
+│               ├── ExerciseSettingsStore.kt # DataStore / SharedPreferences for user preferences
+│               ├── ExerciseSpeech.kt    # Text-to-speech wrapper for workout milestones
+│               ├── ExerciseViewModel.kt # Comprehensive ViewModel for live session state & database persistence
 │               ├── components/
-│               │   ├── Backgrounds.kt   # Dynamic wave DotGridBackground canvas
-│               │   └── BluetoothAnimation.kt # Animated Bluetooth connection status component
+│               │   ├── Backgrounds.kt   # Dynamic dot-grid wave background canvas
+│               │   └── BluetoothAnimation.kt # Animated Bluetooth connection status indicators
 │               ├── screens/
 │               │   ├── BodyScreen.kt    # Body composition screen & metric dialogs
-│               │   ├── DevicesScreen.kt # BLE scanner, device pairing, and GATT trace log screen
-│               │   ├── HistoryScreen.kt # Session list, detail view, and interactive graphs
-│               │   └── TrackerScreen.kt # Live workout tracker, STA apnea timer, and rolling HR chart
+│               │   ├── DevicesScreen.kt # BLE scanner, device pairing & GATT trace log screen
+│               │   ├── HistoryScreen.kt # Session history, filters, detailed view & interactive graphs
+│               │   ├── PersonalRecordsScreen.kt # Milestone badges and personal record leaderboards
+│               │   ├── SettingsScreen.kt# Application configuration and data export settings
+│               │   ├── SyncScreen.kt    # Cloud sync status and OAuth2 login dashboard
+│               │   └── TrackerScreen.kt # Live workout tracker, STA apnea timer & rolling HR chart
 │               └── theme/
-│                   ├── Color.kt         # Project color tokens (DarkBackground, RedAccent, etc.)
-│                   ├── ModifierExt.kt   # Custom Compose inner glow modifiers (silverGlow, goldGlow)
-│                   └── Theme.kt         # Force dark-mode theme wrapper
-├── AGENT_GUIDELINES.md                  # Project rules & guidelines for LLM agents
+│                   ├── Color.kt         # Dark Tech color palette tokens
+│                   ├── ModifierExt.kt   # Custom Compose glow modifiers (silverGlow, goldGlow)
+│                   └── Theme.kt         # Material3 Dark Theme wrapper
+├── app/src/test/java/com/pulseengine/heartmonitor/
+│   ├── data/
+│   │   ├── ConvertersTest.kt            # Unit tests for Room TypeConverters
+│   │   └── PersonalRecordRulesTest.kt   # Unit tests for PR calculation rules
+│   └── ui/
+│       ├── ExerciseGraphLogicTest.kt    # Unit tests for graph point scaling and rendering
+│       └── ExerciseSpeechTest.kt        # Unit tests for text-to-speech cue scheduling
 ├── BUILD_GUIDE.md                       # Setup and build environment guide
 ├── DESIGN.md                            # Design language specification
-├── pulse-engine-style-guide.md          # Visual design system reference
-├── build.gradle.kts                     # Root build configuration
-└── settings.gradle.kts                  # Subproject settings
+└── build.gradle.kts                     # Root build configuration
 ```
 
 ---
@@ -107,255 +145,123 @@ Pulse Engine/
 - **Language & Runtime**: Kotlin `2.2.10`, Java 17 compatibility (`jvmTarget = "17"`).
 - **Build System**: Gradle with Android Gradle Plugin `9.2.1` and KSP `2.2.10-2.0.2`.
 - **SDK Targets**: Compile SDK `34`, Target SDK `34`, Min SDK `26` (Android 8.0+).
-- **UI Framework**: Jetpack Compose (BOM `2023.10.01`), Material3 (`material3`), Material Extended Icons (`material-icons-extended`), Navigation Compose (`2.7.5`).
-- **Database**: Room `2.8.4` (`room-runtime`, `room-ktx`, KSP compiler `room-compiler`).
-- **Concurrency & State**: Kotlin Coroutines & `StateFlow` / `SharedFlow`.
+- **UI Framework**: Jetpack Compose (BOM `2023.10.01`), Material3, Material Extended Icons (`material-icons-extended`), Navigation Compose (`2.7.5`).
+- **Local Persistence**: Room `2.8.4` (`room-runtime`, `room-ktx`, KSP compiler `room-compiler`).
+- **Background Processing & Auth**: Android WorkManager `2.9.1`, AppAuth OAuth2 `0.11.1`.
+- **Concurrency**: Kotlin Coroutines & `StateFlow` / `SharedFlow`.
 
 ---
 
 ## 🔄 End-to-End Data Flow
 
-The following data pipeline handles biometrics from BLE peripheral broadcast to persistent storage and graph rendering:
+The following pipeline handles biometrics from BLE peripheral broadcast to persistent local storage and real-time graph rendering:
 
 ```
 +--------------------------+
 |  BLE Sensor / Peripheral | (Garmin HRM-200 / ChoiceMMed PLX)
 +--------------------------+
              |
-             | GATT Characteristic Notification (0x2A37 / 0x2A5E / 0x2A5F / 0x003784cf)
+             | GATT Characteristic Notification (0x2A37 / 0x2A5E / 0x2A5F)
              v
 +--------------------------+
-|   BleConnectionManager   | Enqueues command, receives byte array on onCharacteristicChanged
+|   BleConnectionManager   | Serializes GATT commands & receives raw byte arrays
 +--------------------------+
              |
              v
 +--------------------------+
-|      BleRepository       | Dispatches raw bytes to specialized parsers
+|      BleRepository       | Dispatches raw byte streams to specialized parsers
 +--------------------------+
              |
-             +---> HeartRateParser       -> Extracts BPM integer
+             +---> HeartRateParser       -> Decodes BPM integer & RR intervals
              +---> PulseOximeterParser   -> Decodes IEEE-11073 SFLOAT (SpO2 % & Pulse)
-             +---> DeviceInfoParser      -> Decodes Battery % & Device Strings
+             +---> DeviceInfoParser      -> Decodes Battery Level & Device Info
              |
              v
 +--------------------------+
-|      BleViewModel        | Updates DeviceMetrics StateFlow & emits currentHeartRate / currentSpO2
-+--------------------------+
-             |
-             v
-+--------------------------+
-|      TrackerScreen       | Collects biometrics StateFlow; renders live display & rolling graph
-+--------------------------+
-             | (LaunchedEffect listener forwards non-zero values while ExerciseState == RUNNING)
-             v
-+--------------------------+
-|    ExerciseViewModel     | Appends to _hrHistory / _spo2History StateFlow lists
-+--------------------------+
-             |
-             | User taps "SAVE EXERCISE" -> finalizeExercise() -> saveExercise()
-             v
-+--------------------------+
-|   ExerciseDao / Room DB  | Serializes hrData & spo2Data to CSV string in exercises table
+|      BleViewModel        | Updates DeviceMetrics StateFlow & emits live biometrics
 +--------------------------+
              |
              v
 +--------------------------+
-|  HistoryScreen / Canvas  | Deserializes Int list; calculates bounds; draws smooth cubic bezier curve
+|      TrackerScreen       | Collects biometrics StateFlow; renders live displays & Canvas wave
++--------------------------+
+             | (LaunchedEffect stores samples into ExerciseViewModel buffers)
+             v
++--------------------------+
+|  ExerciseViewModel / DB  | Persists finalized session into Room Database & schedules sync
 +--------------------------+
 ```
 
 ---
 
-## 💾 Database Architecture & Persistence
+## 🗄 Database Schema & Persistence
 
-Local storage is managed by Room in SQLite database file `pulse_engine_database` (Database version `7`, schema export disabled, fallback to destructive migration enabled).
+Pulse Engine utilizes **Room Database** (`AppDatabase`, version 7) for robust local data persistence.
 
-### 1. `ExerciseEntity` (`tableName = "exercises"`)
-Stores workout sessions and biometric time-series samples.
-| Field | Type | Description |
-|---|---|---|
-| `id` | `Int` | Primary Key (auto-generated) |
-| `name` | `String` | Workout title (e.g., "Workout", "Sleep", "STA Session") |
-| `dateMillis` | `Long` | Session creation timestamp |
-| `durationSeconds` | `Long` | Active tracking duration in seconds |
-| `avgHr` | `Int` | Calculated average heart rate (BPM) |
-| `effort` | `Int` | User-rated effort scale (1–10) |
-| `hrData` | `List<Int>` | Time-series list of heart rate samples |
-| `spo2Data` | `List<Int>` | Time-series list of blood oxygen saturation samples |
-| `exerciseType` | `ExerciseType` | Enum (`STANDARD`, `SLEEP`, `STA`) |
-| `isFavorite` | `Boolean` | Favorite status flag |
-| `favoriteOrder` | `Int` | Order index for favorite reordering |
-| `breathUpDurationSeconds`| `Long` | STA mode breath-up preparation duration |
-| `actualBreathHoldSeconds`| `Long` | STA mode actual breath-hold duration |
-| `sessionStartTimestamp`  | `Long` | Session start epoch millis |
-| `sessionEndTimestamp`    | `Long` | Session end epoch millis |
-
-### 2. `BodyMetricsEntity` (`tableName = "body_metrics"`)
-Stores user profile information for body composition calculations. A single profile record is enforced (`id = 0`).
-| Field | Type | Description |
-|---|---|---|
-| `id` | `Int` | Primary Key (fixed to `0`) |
-| `age` | `Int?` | User age in years |
-| `heightCm` | `Float?` | Height in centimeters |
-| `weightKg` | `Float?` | Weight in kilograms |
-| `sex` | `BiologicalSex` | Enum (`MALE`, `FEMALE`, `UNDISCLOSED`) |
-| `lastSyncTimeMillis` | `Long?` | Last profile update timestamp |
-| `waistCm` | `Float?` | Circumference for US Navy body fat formula |
-| `neckCm` | `Float?` | Circumference for US Navy body fat formula |
-| `hipCm` | `Float?` | Circumference for US Navy body fat formula (female) |
-| `chestCm`, `armCm`, `thighCm` | `Float?` | Extended body measurement fields |
-| `useImperial` | `Boolean` | Unit preference toggle (`true` = lbs/ft-in, `false` = kg/cm) |
-
-### 3. Type Converters (`Converters.kt`)
-- `List<Int>` <-> `String`: Converts integer lists to comma-separated strings (e.g., `[72, 75, 80]` <-> `"72,75,80"`).
-- `BiologicalSex` <-> `String` & `ExerciseType` <-> `String`: Converts enums to String names with graceful fallback values (`BiologicalSex.UNDISCLOSED`, `ExerciseType.STANDARD`).
-
-### 4. Retention & Backup Policy
-- **Local-Only Policy**: All biometric and workout records are stored **strictly on-device** in local SQLite. Data is never transmitted to cloud servers or third-party endpoints.
-- **Android Backup System**: Configured with `android:allowBackup="true"`, pointing to `@xml/data_extraction_rules` and `@xml/backup_rules` for standard Android device-to-device backup.
+- **`ExerciseEntity`**: Stores completed workout sessions (Workout, Sleep, STA), duration, start/end timestamps, average/max heart rate, average/max SpO₂, calorie burn estimation, effort rating, custom titles, and time-series biometric arrays serialized via `Converters`.
+- **`BodyMetricsEntity`**: Stores user body composition profile (ID `0`), age, height, weight, sex, waist, neck, and hip circumferences for Navy body fat estimation.
+- **`PersonalRecordEntity`**: Tracks historical personal milestones (Max BPM, Min RHR, Max SpO₂, Longest Workout, Max STA Breath-hold) with achievement dates.
+- **`PendingExerciseDeletionEntity`**: Tracks deleted session IDs for reliable synchronization with remote backends.
 
 ---
 
-## 📊 Biometric Sampling & Graph Alignment
+## 📡 BLE Protocol & GATT State Machine
 
-### Sample Representation
-While `ExerciseState == RUNNING`, incoming biometric updates are appended to `_hrHistory` and `_spo2History` in `ExerciseViewModel`.
-- **Sampling Frequency**: Updates arrive on BLE notification (typically 1 Hz to 10 Hz depending on sensor hardware).
-- **STA Alignment**: In Static Apnea mode (`ExerciseType.STA`), when a sample arrives for one metric (e.g., HR), the last known value of the second metric (e.g., SpO₂) is padded to maintain 1:1 array index alignment across both arrays.
-
-### Graph Rendering & Time Relation
-- **Live Tracker Graph (`LiveHeartRateCard`)**: Renders a 20-second rolling window (`rollingWindowSeconds = 20f`) updated at 100ms intervals using high-resolution nanosecond frame timing (`withFrameNanos`). Sample horizontal position $x$ is calculated as:
-  $$x = \text{width} \times \frac{t_{\text{sample}} - (t_{\text{current}} - 20)}{20}$$
-- **Session History Graph (`MetricGraphContent`)**: Maps array index $i$ of $N$ points across total session duration `durationSeconds`. Point horizontal coordinate $x$ is calculated as:
-  $$x = i \times \frac{\text{width}}{N - 1}$$
-  Cubic bezier interpolation (`path.cubicTo`) connects adjacent points to form a smooth continuous curve.
+The Bluetooth subsystem is built around `BleConnectionManager`, which guarantees reliable connectivity with fitness sensors:
+1. **Queue Architecture**: `gattCommandQueue` prevents overlapping Bluetooth commands (`connect`, `discoverServices`, `readDescriptor`, `setCharacteristicNotification`), eliminating GATT status `133` failures.
+2. **Standard SIG UUIDs**:
+   - Heart Rate Service: `0x180D` (Characteristic: `0x2A37` - Heart Rate Measurement)
+   - Pulse Oximeter Service: `0x1822` (Characteristics: `0x2A5E` PLX Spot-Check Measurement, `0x2A5F` PLX Continuous Measurement)
+   - Battery Service: `0x180F` (Characteristic: `0x2A19` Battery Level)
+   - Device Information Service: `0x180A` (Characteristics: `0x2A29` Manufacturer Name, `0x2A24` Model Number)
 
 ---
 
-## 📡 BLE Protocol & Device Support
+## 🌐 Cloud Sync & Authentication
 
-### Standard SIG Services & Characteristics
-- **Heart Rate Service (`0x180D`)**:
-  - `Heart Rate Measurement` (`0x2A37`): Standard HRP notifications. Supports 8-bit or 16-bit heart rate values parsed from flag byte `data[0]`.
-- **Pulse Oximeter Service (`0x1822`)**:
-  - `PLX Spot-Check` (`0x2A5E`) & `PLX Continuous` (`0x2A5F`): Parses SpO₂ % and pulse rate encoded as **IEEE-11073 16-bit SFLOAT** (12-bit signed mantissa, 4-bit signed exponent).
-- **Battery Service (`0x180F`)**: `Battery Level` (`0x2A19`).
-- **Device Information Service (`0x180A`)**: `Manufacturer Name` (`0x2A29`), `Model Number` (`0x2A24`).
-- **Client Characteristic Configuration Descriptor (CCCD)**: `0x2902`.
-
-### Proprietary ChoiceMMed / Medisana Support
-- **Service UUID**: `0000fee8-0000-1000-8000-00805f9b34fb`
-- **Notify Characteristic**: `003784cf-f7e3-55b4-6c4c-9fd140100a16`
-- **Write Characteristic**: `013784cf-f7e3-55b4-6c4c-9fd140100a16`
-- **Keep-Alive Ping**: `BleConnectionManager` initiates a periodic job writing byte `0x01` to `0x013784cf...` every **8 seconds** to prevent the sensor from disconnecting or falling back to idle spot-check mode.
-
-### GATT Command Queue & Stability
-To avoid Android GATT busy errors (`status 133` / `0x85`):
-1. All read, write, and CCCD descriptor operations are routed through `gattCommandQueue`.
-2. Operations execute sequentially; `isGattBusy` locks execution until `onCharacteristicRead`, `onCharacteristicWrite`, or `onDescriptorWrite` completes.
-3. A **3-second timeout watchdog** (`commandTimeoutJob`) automatically unlocks the queue if a firmware response is missed.
+- **AppAuth Integration**: Supports secure OAuth2 authorization code flow with PKCE (`CloudAuthManager`) against identity providers, storing tokens securely via `CloudAuthStore`.
+- **Background Sync**: `CloudSyncWorker` runs periodically via WorkManager (`CloudSyncScheduler`) to upload local workout sessions and download remote updates when network conditions permit.
 
 ---
 
-## 🔐 Android Permissions
+## 📱 Android Permissions
 
-The app declares and requests the following permissions (`AndroidManifest.xml` & `DevicesScreen` runtime check):
-
-| Permission | Min API | Purpose |
-|---|---|---|
-| `BLUETOOTH` & `BLUETOOTH_ADMIN` | 26 | Legacy Bluetooth access |
-| `BLUETOOTH_SCAN` | 31 | BLE scanning (`android:usesPermissionFlags="neverForLocation"`) |
-| `BLUETOOTH_CONNECT` | 31 | Connecting to paired BLE sensors |
-| `ACCESS_FINE_LOCATION` | 26 | Required for BLE scanning on Android 11 (API 30) and below |
-| `FOREGROUND_SERVICE` | 26 | Running `TrackingService` in background |
-| `FOREGROUND_SERVICE_HEALTH` | 34 | Android 14 Health foreground service type |
-| `FOREGROUND_SERVICE_CONNECTED_DEVICE` | 34 | Android 14 Connected Device service type |
-| `BODY_SENSORS` & `ACTIVITY_RECOGNITION` | 26 / 29 | On-device sensor and activity detection |
-| `HIGH_SAMPLING_RATE_SENSORS` | 31 | High-frequency sensor sample rate access |
-| `POST_NOTIFICATIONS` | 33 | Displaying persistent tracking notification |
+Pulse Engine requests the following runtime permissions in `AndroidManifest.xml` depending on Android version:
+- **Android 12+ (API 31+)**: `BLUETOOTH_SCAN`, `BLUETOOTH_CONNECT`, `BLUETOOTH_ADVERTISE`
+- **Android 11 and below**: `ACCESS_FINE_LOCATION`, `BLUETOOTH`, `BLUETOOTH_ADMIN`
+- **Foreground Service**: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_HEALTH`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`
+- **Notifications**: `POST_NOTIFICATIONS`
 
 ---
 
-## 💻 Build, Setup & Physical Device Testing
+## 🚀 Build, Setup & Physical Device Testing
 
-### Prerequisites
-1. **Android Studio**: Android Studio Ladybug (2024.2+) or newer.
-2. **Java Development Kit (JDK)**: JDK 17 (embedded in Android Studio or system JDK 17).
-3. **Android SDK**: API Level 34 Platform and SDK Build-Tools.
-
-### Command-Line Build
-From the project root:
-```bash
-# Build Debug APK
-./gradlew assembleDebug
-
-# Windows PowerShell
-.\gradlew.bat assembleDebug
-```
-The compiled APK will be output to `app/build/outputs/apk/debug/app-debug.apk`.
-
-### Physical Device Testing (Recommended for BLE)
-Testing Bluetooth Low Energy biometrics requires a physical Android device running Android 8.0 (API 26) or higher.
-1. Enable **Developer Options** on your Android device (Settings > About Phone > tap "Build Number" 7 times).
-2. Enable **USB Debugging** in Developer Options.
-3. Connect the phone via USB and authorize debugging.
-4. In Android Studio, select your physical device in the target device dropdown and press **Run** (`Shift + F10`).
-5. Open the **Devices** tab in the app, click **SCAN FOR DEVICES**, grant permissions, and select your BLE Heart Rate Monitor or Pulse Oximeter.
+1. **Clone & Open**:
+   Open Android Studio, select **Open**, and navigate to `X:\Projects\Pulse Engine`.
+2. **Sync Gradle**:
+   Allow Android Studio to sync Gradle dependencies and KSP compiler plugins.
+3. **Connect a Physical Device** (Required for BLE scanning):
+   - Enable **Developer Options** and **USB Debugging** on your Android device (API 26+).
+   - Connect via USB and authorize debugging.
+4. **Build and Run**:
+   Select the `app` run configuration and click **Run** (Shift + F10).
 
 ---
 
 ## 🧪 Automated Tests & Coverage
 
-> [!IMPORTANT]
-> **Current Test Status: 0% / Not Implemented**
->
-> `app/build.gradle.kts` includes testing dependency declarations (`junit:4.13.2`, `androidx.test.ext:junit:1.1.5`, `espresso-core:3.5.1`, `compose.ui:ui-test-junit4`). However, **no unit tests or instrumentation tests currently exist in `src/test` or `src/androidTest`**.
->
-> Automated test suites are planned for future development.
+Run unit tests via Gradle:
+```bash
+./gradlew test
+```
+The test suite covers:
+- **`ConvertersTest`**: Validates JSON serialization/deserialization of biometric time-series arrays for Room.
+- **`PersonalRecordRulesTest`**: Tests rule evaluation for updating personal milestones.
+- **`ExerciseGraphLogicTest`**: Verifies canvas coordinate scaling and graph path generation.
+- **`ExerciseSpeechTest`**: Tests Text-to-Speech cue scheduling and notification logic.
 
 ---
 
-## ⚠️ Troubleshooting & Known Limitations
+## 🛡 Safety, Privacy & Medical Disclaimer
 
-### Troubleshooting
-- **Device Disconnects After 5–20 Seconds**:
-  - *Cause*: Aggressive MTU requests or concurrent CCCD descriptor writes.
-  - *Fix*: `BleConnectionManager` disables explicit `requestMtu()` and enforces single-command queueing with an 8-second keep-alive ping for ChoiceMMed hardware.
-- **Connection Stable But UI Shows 0 BPM**:
-  - *Check*: Inspect the **TRACE LOG** card in `DevicesScreen`. Ensure CCCD write returned `OK` and `PACKET_RECEIVED` logs are firing.
-- **Foreground Service Crash on Android 14 (API 34)**:
-  - *Cause*: Missing service type declarations.
-  - *Fix*: `AndroidManifest.xml` specifies `foregroundServiceType="health|connectedDevice"` and requests corresponding permissions.
-- **Room Database Schema Reset**:
-  - *Note*: `AppDatabase` uses `.fallbackToDestructiveMigration()`. Modifying database entities without incrementing database version and providing a Migration path will clear local exercise history.
-
-### Known Limitations
-- **Local-Only Storage**: No cloud sync, user accounts, or social sharing endpoints exist.
-- **Single Profile**: `BodyMetricsEntity` hardcodes `id = 0` for a single device owner.
-- **No Export Options**: Exporting sessions to FIT, TCX, or CSV formats is not currently implemented.
-
----
-
-## ⚖️ Safety & Privacy Disclaimer
-
-### Medical Disclaimer
-**PULSE ENGINE IS NOT A MEDICAL DEVICE.**
-This application is designed solely for personal fitness, sports training, and wellness monitoring. It is **not** intended for clinical diagnosis, disease prevention, medical monitoring, or treatment. Always consult a qualified healthcare professional before beginning any intensive training program.
-
-### Privacy Assurance
-Pulse Engine respects user privacy. All heart rate data, pulse oximetry readings, exercise records, and body composition measurements remain **100% local to your device**. The application contains no analytics SDKs, telemetry tracking, or cloud uploads.
-
----
-
-## 📚 Documentation Index & Corrections
-
-### Document Index
-- [`AGENT_GUIDELINES.md`](file:///X:/Projects/Pulse%20Engine/AGENT_GUIDELINES.md): Architectural patterns, Compose rules, and lesson-learned error preventions.
-- [`BUILD_GUIDE.md`](file:///X:/Projects/Pulse%20Engine/BUILD_GUIDE.md): Setup walkthrough for Android Studio.
-- [`DESIGN.md`](file:///X:/Projects/Pulse%20Engine/DESIGN.md): Visual design specification (colors, grid background, glow effects).
-- [`pulse-engine-style-guide.md`](file:///X:/Projects/Pulse%20Engine/pulse-engine-style-guide.md): Design system reference.
-- [`bluetooth/README.md`](file:///X:/Projects/Pulse%20Engine/app/src/main/java/com/pulseengine/heartmonitor/bluetooth/README.md): Detailed GATT architecture and firmware research notes.
-
-### Documentation Corrections
-- **Java Version Correction**: `BUILD_GUIDE.md` references "Java 1.8 compatibility". **Correction**: The project build configuration (`app/build.gradle.kts`) specifies **Java 17** (`JavaVersion.VERSION_17`, `jvmTarget = "17"`). JDK 17 is required to build the app.
-- **Design System Mapping**: `pulse-engine-style-guide.md` lists web CSS/Tailwind tokens. The Android app implements these tokens via Jetpack Compose package `com.pulseengine.heartmonitor.ui.theme` (`DarkBackground`, `RedAccent`, `PureWhite`, `silverGlow`, `goldGlow`).
+> **IMPORTANT MEDICAL DISCLAIMER**: Pulse Engine is designed for general fitness, athletic training, and wellness monitoring purposes only. It is **not** a medical device, nor is it intended to diagnose, treat, cure, or prevent any medical condition or cardiovascular disease. Always consult a qualified healthcare professional before beginning any intensive training program or relying on biometric sensors.

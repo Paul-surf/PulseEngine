@@ -325,9 +325,10 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
         } else {
             0L
         }
-        val hasBreathUp = (selectedType == ExerciseType.STA || isApneaTableType(selectedType)) && breathUpSeconds > 0L
+        val isApnea = selectedType == ExerciseType.STA || isApneaTableType(selectedType)
+        val hasBreathUp = isApnea && breathUpSeconds > 0L
         pendingBreathUpAfterCountdown = hasBreathUp && countdownEnabled
-        if (countdownEnabled && !hasBreathUp) {
+        if (countdownEnabled && !hasBreathUp && !isApnea) {
             startPreExerciseCountdown()
         } else {
             startConfiguredSession()

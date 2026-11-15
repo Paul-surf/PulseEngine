@@ -50,9 +50,9 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector)
 }
 
 val items = listOf(
-    Screen.Tracker,
-    Screen.History,
     Screen.PersonalRecords,
+    Screen.History,
+    Screen.Tracker,
     Screen.Devices,
     Screen.Settings,
 )
@@ -169,7 +169,7 @@ fun AppNavigation(
                 composable(Screen.PersonalRecords.route) { PersonalRecordsScreen(exerciseViewModel) }
                 composable(Screen.History.route) { HistoryScreen(exerciseViewModel, settingsStore = settingsStore, onExport = startExport) }
                 composable(Screen.Devices.route) { DevicesScreen(bleViewModel) }
-                composable(Screen.Settings.route) { SettingsScreen(settingsStore) }
+                composable(Screen.Settings.route) { SettingsScreen(settingsStore, exerciseViewModel) }
             }
         }
     }

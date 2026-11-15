@@ -23,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -401,13 +402,20 @@ fun TrackerScreen(
                                 onClick = { viewModel?.setDivePoolLengthMeters(lengthMeters) },
                                 modifier = Modifier.weight(1f).height(44.dp),
                                 shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, if (selected) RedAccent else PureWhite.copy(alpha = 0.22f)),
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) PureWhite else PureWhite.copy(alpha = 0.35f)
+                                ),
                                 colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (selected) RedAccent.copy(alpha = 0.16f) else DarkSurface,
-                                    contentColor = if (selected) RedAccent else LightGray
+                                    containerColor = if (selected) PureWhite.copy(alpha = 0.16f) else DarkSurface,
+                                    contentColor = if (selected) PureWhite else LightGray
                                 )
                             ) {
-                                Text("${lengthMeters}m", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                Text(
+                                    "${lengthMeters}m",
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
                             }
                         }
                     }
@@ -1473,10 +1481,12 @@ fun StaticApneaActiveScreen(
 @Composable
 fun SegmentedToggle(selectedType: ExerciseType, onTypeSelected: (ExerciseType) -> Unit) {
     var menuExpanded by remember { mutableStateOf(false) }
+
     val selectedFromMenu = selectedType == ExerciseType.CO2 ||
         selectedType == ExerciseType.O2 ||
         selectedType == ExerciseType.SLEEP ||
         selectedType == ExerciseType.DIVE
+
     val menuLabel = when (selectedType) {
         ExerciseType.CO2 -> "CO₂"
         ExerciseType.O2 -> "O₂"
@@ -1489,147 +1499,134 @@ fun SegmentedToggle(selectedType: ExerciseType, onTypeSelected: (ExerciseType) -
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 24.dp)
-            .height(56.dp)
+            .zIndex(10f)
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val thumbWidth = maxWidth / 3
-            val offset by animateDpAsState(
-                targetValue = when {
-                    selectedFromMenu || menuExpanded -> 0.dp
-                    selectedType == ExerciseType.STANDARD -> thumbWidth
-                    else -> thumbWidth * 2
-                },
-                animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
-                label = "thumbOffset"
-            )
+        // Main Navbar Bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val segmentWidth = maxWidth / 3
 
-            // Main Navbar Segmented Pill
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(DarkSurface, RoundedCornerShape(28.dp))
-                    .padding(4.dp)
-            ) {
-                // Selection indicator
+                // The white selector indicator shifts to 0.dp when menuExpanded OR when an option is selected from menu
+                val offset by animateDpAsState(
+                    targetValue = when {
+                        menuExpanded || selectedFromMenu -> 0.dp
+                        selectedType == ExerciseType.STANDARD -> segmentWidth
+                        else -> segmentWidth * 2
+                    },
+                    animationSpec = tween(durationMillis = 170, easing = FastOutSlowInEasing),
+                    label = "thumbOffset"
+                )
+
+                // Background Pill Container
                 Box(
                     modifier = Modifier
-                        .offset(x = offset)
-                        .width(thumbWidth)
-                        .fillMaxHeight()
-                        .background(PureWhite, RoundedCornerShape(24.dp))
-                )
-                Row(modifier = Modifier.fillMaxSize()) {
-                    ToggleOption(
-                        modifier = Modifier.weight(1f),
-                        text = menuLabel,
-                        icon = Icons.Filled.Menu,
-                        iconDescription = "More exercise types",
-                        selected = selectedFromMenu || menuExpanded,
-                        onClick = { menuExpanded = !menuExpanded }
+                        .fillMaxSize()
+                        .background(DarkSurface, RoundedCornerShape(28.dp))
+                        .padding(4.dp)
+                ) {
+                    // White Selection Indicator
+                    Box(
+                        modifier = Modifier
+                            .offset(x = offset)
+                            .width(segmentWidth)
+                            .fillMaxHeight()
+                            .background(PureWhite, RoundedCornerShape(24.dp))
                     )
-                    ToggleOption(
-                        modifier = Modifier.weight(1f),
-                        text = "Standard",
-                        icon = Icons.Filled.FitnessCenter,
-                        selected = selectedType == ExerciseType.STANDARD && !menuExpanded,
-                        onClick = {
-                            menuExpanded = false
-                            onTypeSelected(ExerciseType.STANDARD)
-                        }
-                    )
-                    ToggleOption(
-                        modifier = Modifier.weight(1f),
-                        text = "STA",
-                        icon = Icons.Filled.Timer,
-                        selected = selectedType == ExerciseType.STA && !menuExpanded,
-                        onClick = {
-                            menuExpanded = false
-                            onTypeSelected(ExerciseType.STA)
-                        }
-                    )
-                }
-            }
 
-            // Dropdown Menu (Appears immediately without animation, borders, or glow)
-            if (menuExpanded) {
-                val density = LocalDensity.current
-                val popupPositionProvider = remember(density) {
-                    object : PopupPositionProvider {
-                        override fun calculatePosition(
-                            anchorBounds: IntRect,
-                            windowSize: IntSize,
-                            layoutDirection: LayoutDirection,
-                            popupContentSize: IntSize
-                        ): IntOffset {
-                            return IntOffset(
-                                x = anchorBounds.left,
-                                y = anchorBounds.bottom + with(density) { 6.dp.roundToPx() }
-                            )
-                        }
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        // Far Left Tab: Menu Icon ☰ or selected dropdown exercise name
+                        ToggleOption(
+                            modifier = Modifier.weight(1f),
+                            text = menuLabel,
+                            icon = Icons.Filled.Menu,
+                            iconDescription = "More exercise types",
+                            selected = menuExpanded || selectedFromMenu,
+                            onClick = { menuExpanded = !menuExpanded }
+                        )
+
+                        // Center Tab: Standard
+                        ToggleOption(
+                            modifier = Modifier.weight(1f),
+                            text = "Standard",
+                            icon = Icons.Filled.FitnessCenter,
+                            selected = !menuExpanded && selectedType == ExerciseType.STANDARD,
+                            onClick = {
+                                menuExpanded = false
+                                onTypeSelected(ExerciseType.STANDARD)
+                            }
+                        )
+
+                        // Right Tab: STA
+                        ToggleOption(
+                            modifier = Modifier.weight(1f),
+                            text = "STA",
+                            icon = Icons.Filled.Timer,
+                            selected = !menuExpanded && selectedType == ExerciseType.STA,
+                            onClick = {
+                                menuExpanded = false
+                                onTypeSelected(ExerciseType.STA)
+                            }
+                        )
                     }
                 }
+            }
+        }
 
-                Popup(
-                    popupPositionProvider = popupPositionProvider,
-                    onDismissRequest = { menuExpanded = false },
-                    properties = PopupProperties(focusable = true)
-                ) {
-                    Surface(
-                        modifier = Modifier.width(thumbWidth),
-                        shape = RoundedCornerShape(16.dp),
-                        color = DarkSurface,
-                        shadowElevation = 8.dp
+        // Dropdown options row overlay (Higher Z-index, floats below navbar with a slow fade-in animation)
+        AnimatedVisibility(
+            visible = menuExpanded,
+            enter = fadeIn(animationSpec = tween(durationMillis = 400, easing = LinearOutSlowInEasing)),
+            exit = fadeOut(animationSpec = tween(durationMillis = 180, easing = FastOutLinearInEasing)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset(y = 62.dp)
+                .zIndex(10f)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val menuOptions = listOf(
+                    ExerciseType.CO2 to "CO₂",
+                    ExerciseType.O2 to "O₂",
+                    ExerciseType.SLEEP to "Sleep",
+                    ExerciseType.DIVE to "Dive"
+                )
+
+                menuOptions.forEach { (type, label) ->
+                    val isSelected = selectedType == type
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .background(
+                                color = if (isSelected) PureWhite.copy(alpha = 0.16f) else DarkSurface,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .border(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) PureWhite else PureWhite.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                onTypeSelected(type)
+                                menuExpanded = false
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                        ) {
-                            listOf(
-                                ExerciseType.CO2 to "CO₂",
-                                ExerciseType.O2 to "O₂",
-                                ExerciseType.SLEEP to "Sleep",
-                                ExerciseType.DIVE to "Dive"
-                            ).forEach { (type, label) ->
-                                val isSelected = selectedType == type
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) {
-                                            onTypeSelected(type)
-                                            menuExpanded = false
-                                        }
-                                        .background(
-                                            if (isSelected) PureWhite.copy(alpha = 0.08f) else Color.Transparent
-                                        )
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            color = if (isSelected) RedAccent else PureWhite,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            fontSize = 15.sp
-                                        )
-                                        if (isSelected) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .background(RedAccent, CircleShape)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        Text(
+                            text = label,
+                            color = PureWhite,
+                            fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }

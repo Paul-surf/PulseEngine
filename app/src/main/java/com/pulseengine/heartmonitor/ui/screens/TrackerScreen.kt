@@ -68,14 +68,18 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.util.Locale
 import com.pulseengine.heartmonitor.data.ExerciseType
+import com.pulseengine.heartmonitor.data.ExerciseEntity
 import com.pulseengine.heartmonitor.ui.ExerciseViewModel
 import com.pulseengine.heartmonitor.ui.BleViewModel
 import com.pulseengine.heartmonitor.ui.AudioCue
 import com.pulseengine.heartmonitor.ui.ExerciseAudioCuePlayer
 import com.pulseengine.heartmonitor.ui.ExerciseSettings
 import com.pulseengine.heartmonitor.ui.ExerciseSettingsStore
+import com.pulseengine.heartmonitor.ui.HistoryGraphDisplayMode
 import com.pulseengine.heartmonitor.ui.activeBreathHoldElapsedSeconds
 import com.pulseengine.heartmonitor.ui.breathUpCountdownAnnouncement
 import com.pulseengine.heartmonitor.ui.isTimeStampDue
@@ -85,6 +89,7 @@ import com.pulseengine.heartmonitor.service.TrackingService
 import com.pulseengine.heartmonitor.bluetooth.model.*
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 import com.pulseengine.heartmonitor.ui.ExerciseState
 import com.pulseengine.heartmonitor.ui.ApneaTablePhase
@@ -133,6 +138,8 @@ fun TrackerScreen(
     val settingsByExerciseType by settingsStore?.settings?.collectAsState()
         ?: remember { mutableStateOf(emptyMap<ExerciseType, ExerciseSettings>()) }
     val exerciseSettings = settingsByExerciseType[selectedType] ?: ExerciseSettings()
+    val savedExerciseSummary by viewModel?.savedExerciseSummary?.collectAsState(initial = null)
+        ?: remember { mutableStateOf<ExerciseEntity?>(null) }
     
     val breathUpTimer by viewModel?.breathUpTimer?.collectAsState(initial = 0L) ?: remember { mutableStateOf(0L) }
     val breathUpSetting by viewModel?.breathUpSettingSeconds?.collectAsState(initial = 120L) ?: remember { mutableStateOf(120L) }
@@ -177,6 +184,8 @@ fun TrackerScreen(
     val view = LocalView.current
     val audioCuePlayer = remember(context) { ExerciseAudioCuePlayer(context.applicationContext) }
     val latestExerciseSettings by rememberUpdatedState(exerciseSettings)
+    val latestHeartRate by rememberUpdatedState(currentHeartRate)
+    val latestSpO2 by rememberUpdatedState(currentSpO2)
 
     DisposableEffect(audioCuePlayer) {
         onDispose { audioCuePlayer.release() }
@@ -196,6 +205,15 @@ fun TrackerScreen(
 
     LaunchedEffect(state, currentSpO2) {
         if (state == ExerciseState.RUNNING) currentSpO2?.let { viewModel?.addSpO2(it) }
+    }
+
+    LaunchedEffect(state, selectedType) {
+        if (selectedType == ExerciseType.STA && state in setOf(ExerciseState.BREATH_UP, ExerciseState.RUNNING)) {
+            while (true) {
+                viewModel?.recordStaSample(latestHeartRate, latestSpO2)
+                kotlinx.coroutines.delay(1000L)
+            }
+        }
     }
 
     LaunchedEffect(state, selectedType, staBreathHoldStartPromptVisible, staBreathHoldStopVisible) {
@@ -874,6 +892,245 @@ fun TrackerScreen(
                     Text("SAVE EXERCISE", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, letterSpacing = 1.sp)
                 }
                 Spacer(modifier = Modifier.height(200.dp))
+            }
+        }
+        savedExerciseSummary?.let { savedExercise ->
+            val summaryGraphMode = settingsByExerciseType[savedExercise.exerciseType]?.historyGraphDisplayMode
+                ?: ExerciseSettings().historyGraphDisplayMode
+            ExerciseSummaryOverlay(
+                exercise = savedExercise,
+                graphMode = summaryGraphMode,
+                onDismiss = { viewModel?.dismissExerciseSummary() }
+            )
+        }
+    }
+}
+
+@Composable
+fun ExerciseSummaryOverlay(
+    exercise: ExerciseEntity,
+    graphMode: HistoryGraphDisplayMode,
+    onDismiss: () -> Unit
+) {
+    val durationSeconds = when {
+        exercise.exerciseType == ExerciseType.STA && exercise.actualBreathHoldSeconds > 0L -> exercise.actualBreathHoldSeconds
+        else -> exercise.durationSeconds
+    }.coerceAtLeast(0L)
+    val diveRotationCount = if (exercise.exerciseType == ExerciseType.DIVE) {
+        exercise.diveSplits.count { it.endedAtWallTouch }
+    } else 0
+    val animationDurationMillis = if (exercise.exerciseType == ExerciseType.DIVE) {
+        diveRotationCount * 1000
+    } else 2000
+    var entered by remember(exercise.id) { mutableStateOf(false) }
+    LaunchedEffect(exercise.id) {
+        entered = true
+    }
+    val animationProgress by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = animationDurationMillis, easing = FastOutSlowInEasing),
+        label = "exerciseSummaryProgress"
+    )
+    val displayedDurationSeconds = if (animationProgress >= 1f) {
+        durationSeconds
+    } else {
+        (durationSeconds.toDouble() * animationProgress).roundToLong().coerceAtLeast(0L)
+    }
+    val durationText = remember(displayedDurationSeconds) {
+        val seconds = displayedDurationSeconds
+        val hours = seconds / 3600L
+        val minutes = (seconds % 3600L) / 60L
+        val remainingSeconds = seconds % 60L
+        if (hours > 0L) String.format(Locale.getDefault(), "%02d:%02d:%02d", hours, minutes, remainingSeconds)
+        else String.format(Locale.getDefault(), "%02d:%02d", minutes, remainingSeconds)
+    }
+    val exerciseTypeName = when (exercise.exerciseType) {
+        ExerciseType.STANDARD -> "Workout"
+        ExerciseType.SLEEP -> "Sleep"
+        ExerciseType.STA -> "STA"
+        ExerciseType.CO2 -> "CO₂ Table"
+        ExerciseType.O2 -> "O₂ Table"
+        ExerciseType.DIVE -> "Dive"
+    }
+    val heartRateData = exercise.hrData.filter { it > 0 }
+    val spo2Data = exercise.spo2Data.filter { it in 50..100 }
+    val hasHeartRateGraph = durationSeconds >= 5L && heartRateData.size >= 2
+    val hasSpo2Graph = durationSeconds >= 5L && spo2Data.size >= 2
+    val complexGraph = graphMode == HistoryGraphDisplayMode.COMPLEX
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        AnimatedVisibility(
+            visible = entered,
+            enter = fadeIn(tween(220)) + scaleIn(initialScale = 0.94f, animationSpec = tween(260, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(150))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .heightIn(max = 760.dp)
+                    .background(DarkSurface, RoundedCornerShape(24.dp))
+                    .silverGlow()
+                    .border(1.dp, PureWhite.copy(alpha = 0.15f), RoundedCornerShape(24.dp))
+                    .clip(RoundedCornerShape(24.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("EXERCISE COMPLETE", color = RedAccent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp)
+                        Text(
+                            "$exerciseTypeName · ${exercise.name}",
+                            color = PureWhite,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 5.dp)
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close exercise summary", tint = LightGray)
+                    }
+                }
+                Spacer(Modifier.height(22.dp))
+                Text(durationText, color = PureWhite, fontSize = 46.sp, fontWeight = FontWeight.ExtraBold)
+                Text("DURATION", color = LightGray, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Spacer(Modifier.height(14.dp))
+                Text("EFFORT  ${exercise.effort.coerceIn(1, 10)} / 10", color = LightGray, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+
+                if (exercise.exerciseType == ExerciseType.DIVE && exercise.diveSplits.any { it.endedAtWallTouch }) {
+                    Spacer(Modifier.height(18.dp))
+                    DiveDurationTimeline(
+                        splits = exercise.diveSplits,
+                        poolLengthMeters = exercise.divePoolLengthMeters,
+                        durationLabel = durationText,
+                        durationSeconds = exercise.durationSeconds,
+                        animationProgress = animationProgress,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (hasHeartRateGraph) {
+                    Spacer(Modifier.height(22.dp))
+                    Text("HEART RATE", color = PureWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Start))
+                    MetricGraphBox(
+                        data = exercise.hrData,
+                        durationSeconds = durationSeconds,
+                        accentColor = RedAccent,
+                        showSummary = complexGraph,
+                        graphHeight = 190.dp,
+                        complexGraph = complexGraph,
+                        revealProgress = animationProgress,
+                        showAxisLabels = false
+                    )
+                }
+                if (hasSpo2Graph) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("SpO₂", color = PureWhite, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.Start))
+                    MetricGraphBox(
+                        data = exercise.spo2Data,
+                        durationSeconds = durationSeconds,
+                        accentColor = Color(0xFF00BFFF),
+                        minRange = 50f,
+                        showSummary = complexGraph,
+                        graphHeight = 190.dp,
+                        complexGraph = complexGraph,
+                        revealProgress = animationProgress,
+                        showAxisLabels = false
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                TextButton(onClick = onDismiss) { Text("DONE", color = PureWhite, fontWeight = FontWeight.Bold) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiveDurationTimeline(
+    splits: List<com.pulseengine.heartmonitor.data.DiveSplitRecord>,
+    poolLengthMeters: Int,
+    durationLabel: String,
+    durationSeconds: Long,
+    animationProgress: Float,
+    modifier: Modifier = Modifier
+) {
+    val totalDurationMillis = durationSeconds.coerceAtLeast(0L) * 1000L
+    var elapsedMillis = 0L
+    var rotationNumber = 0
+    val rotationThresholds = splits.mapNotNull { split ->
+        val lengthStartsAt = elapsedMillis
+        val lengthReachedAt = elapsedMillis + split.swimDurationMillis.coerceAtLeast(0L)
+        elapsedMillis = lengthReachedAt + (split.wallRotationMillis ?: 0L).coerceAtLeast(0L)
+        if (split.endedAtWallTouch) {
+            rotationNumber += 1
+            val startFraction = if (totalDurationMillis > 0L) {
+                (lengthStartsAt.toFloat() / totalDurationMillis).coerceIn(0f, 1f)
+            } else 0f
+            val endFraction = if (totalDurationMillis > 0L) {
+                (lengthReachedAt.toFloat() / totalDurationMillis).coerceIn(0f, 1f)
+            } else 1f
+            Triple(rotationNumber, startFraction, endFraction)
+        } else null
+    }
+
+    Column(
+        modifier = modifier
+            .padding(vertical = 4.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("DIVE ROTATIONS", color = LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+            Text("${poolLengthMeters} m · $durationLabel", color = PureWhite, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(7.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            rotationThresholds.forEach { (rotationNumber, startFraction, endFraction) ->
+                AnimatedVisibility(
+                    visible = animationProgress >= startFraction,
+                    enter = fadeIn(tween(100)) + expandVertically(expandFrom = Alignment.Top, animationSpec = tween(130))
+                ) {
+                    val segmentStartMillis = (startFraction * totalDurationMillis).toLong()
+                    val segmentEndMillis = (endFraction * totalDurationMillis).toLong()
+                    val lineProgress = if (segmentEndMillis <= segmentStartMillis) {
+                        1f
+                    } else {
+                        ((animationProgress * totalDurationMillis - segmentStartMillis) /
+                            (segmentEndMillis - segmentStartMillis).toFloat()).coerceIn(0f, 1f)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(DarkSurface, RoundedCornerShape(8.dp))
+                            .silverGlow()
+                            .border(1.dp, PureWhite.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("ROTATION $rotationNumber", color = LightGray, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+                            Text("${poolLengthMeters}m", color = PureWhite, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(LightGray.copy(alpha = 0.18f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(lineProgress)
+                                    .fillMaxHeight()
+                                    .background(RedAccent)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

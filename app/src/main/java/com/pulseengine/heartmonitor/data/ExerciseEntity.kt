@@ -62,5 +62,7 @@ data class ExerciseEntity(
     @ColumnInfo(defaultValue = "''") val recoveryHrData: List<Int> = emptyList(),
     @ColumnInfo(defaultValue = "''") val recoverySpo2Data: List<Int> = emptyList(),
     @ColumnInfo(defaultValue = "0") val recoveryDurationSeconds: Long = 0,
-    @ColumnInfo(defaultValue = "''") val apneaTableBreathHoldSplitsSeconds: List<Long> = emptyList()
+    @ColumnInfo(defaultValue = "''") val apneaTableBreathHoldSplitsSeconds: List<Long> = emptyList(),
+    @ColumnInfo(defaultValue = "''") val breathUpHrData: List<Int> = emptyList(),
+    @ColumnInfo(defaultValue = "''") val breathUpSpo2Data: List<Int> = emptyList()
 )

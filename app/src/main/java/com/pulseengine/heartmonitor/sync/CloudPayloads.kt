@@ -23,6 +23,8 @@ object CloudPayloads {
         put("recoveryHrData", exercise.recoveryHrData.toJsonArray())
         put("recoverySpo2Data", exercise.recoverySpo2Data.toJsonArray())
         put("recoveryDurationSeconds", exercise.recoveryDurationSeconds)
+        put("breathUpHrData", exercise.breathUpHrData.toJsonArray())
+        put("breathUpSpo2Data", exercise.breathUpSpo2Data.toJsonArray())
         put("apneaTableBreathHoldSplitsSeconds", exercise.apneaTableBreathHoldSplitsSeconds.toLongJsonArray())
         put("exerciseType", exercise.exerciseType.name)
         put("isFavorite", exercise.isFavorite)

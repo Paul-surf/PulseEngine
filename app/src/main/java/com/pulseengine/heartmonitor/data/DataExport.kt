@@ -26,6 +26,8 @@ object DataExport {
                     put("recoveryHrData", exercise.recoveryHrData.toJsonArray())
                     put("recoverySpo2Data", exercise.recoverySpo2Data.toJsonArray())
                     put("recoveryDurationSeconds", exercise.recoveryDurationSeconds)
+                    put("breathUpHrData", exercise.breathUpHrData.toJsonArray())
+                    put("breathUpSpo2Data", exercise.breathUpSpo2Data.toJsonArray())
                     put("apneaTableBreathHoldSplitsSeconds", exercise.apneaTableBreathHoldSplitsSeconds.toLongJsonArray())
                     put("exerciseType", exercise.exerciseType.name)
                     put("isFavorite", exercise.isFavorite)
@@ -48,7 +50,7 @@ object DataExport {
     fun toCsv(exercises: List<ExerciseEntity>, bodyMetrics: BodyMetricsEntity?): String {
         val columns = listOf(
             "recordType", "id", "name", "dateMillis", "durationSeconds", "avgHr", "effort",
-            "hrData", "spo2Data", "recoveryHrData", "recoverySpo2Data", "recoveryDurationSeconds", "exerciseType", "isFavorite", "favoriteOrder",
+            "hrData", "spo2Data", "recoveryHrData", "recoverySpo2Data", "recoveryDurationSeconds", "breathUpHrData", "breathUpSpo2Data", "exerciseType", "isFavorite", "favoriteOrder",
             "breathUpDurationSeconds", "actualBreathHoldSeconds", "sessionStartTimestamp", "sessionEndTimestamp",
             "diveLengthMeters", "estimatedDiveLengthMeters", "divePoolLengthMeters", "diveSplits", "apneaTableBreathHoldSplitsSeconds",
             "age", "heightCm", "weightKg", "sex", "lastSyncTimeMillis", "waistCm", "neckCm",
@@ -60,6 +62,7 @@ object DataExport {
                 "exercise", exercise.id, exercise.name, exercise.dateMillis, exercise.durationSeconds,
                 exercise.avgHr, exercise.effort, exercise.hrData.toJsonArray(), exercise.spo2Data.toJsonArray(),
                 exercise.recoveryHrData.toJsonArray(), exercise.recoverySpo2Data.toJsonArray(), exercise.recoveryDurationSeconds,
+                exercise.breathUpHrData.toJsonArray(), exercise.breathUpSpo2Data.toJsonArray(),
                 exercise.exerciseType.name, exercise.isFavorite, exercise.favoriteOrder,
                 exercise.breathUpDurationSeconds, exercise.actualBreathHoldSeconds,
                 exercise.sessionStartTimestamp, exercise.sessionEndTimestamp,

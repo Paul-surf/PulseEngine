@@ -13,6 +13,12 @@ enum class CountdownAudioMode {
     BEEP
 }
 
+enum class HistoryGraphDisplayMode {
+    SIMPLIFIED,
+    FULL,
+    COMPLEX
+}
+
 enum class VoiceProfile(val label: String, val pitch: Float) {
     SYSTEM("System default", 1.0f),
     HIGH("Higher voice", 1.15f),
@@ -40,7 +46,7 @@ data class ExerciseSettings(
     val timeStampRules: List<TimeStampRule> = listOf(TimeStampRule(0L, 60L)),
     val breathUpPrefixSeconds: List<Long> = DEFAULT_COUNTDOWN_PREFIX_SECONDS,
     val recoveryPrefixSeconds: List<Long> = DEFAULT_COUNTDOWN_PREFIX_SECONDS,
-    val simplifiedStaGraphEnabled: Boolean = true
+    val historyGraphDisplayMode: HistoryGraphDisplayMode = HistoryGraphDisplayMode.SIMPLIFIED
 )
 
 class ExerciseSettingsStore(context: Context) {
@@ -70,7 +76,7 @@ class ExerciseSettingsStore(context: Context) {
             .putString(prefix + KEY_TIME_STAMP_RULES, serializeRules(normalizedSettings.timeStampRules))
             .putString(prefix + KEY_BREATH_UP_PREFIX_SECONDS, serializePrefix(normalizedSettings.breathUpPrefixSeconds))
             .putString(prefix + KEY_RECOVERY_PREFIX_SECONDS, serializePrefix(normalizedSettings.recoveryPrefixSeconds))
-            .putBoolean(prefix + KEY_SIMPLIFIED_STA_GRAPH_ENABLED, normalizedSettings.simplifiedStaGraphEnabled)
+            .putString(prefix + KEY_HISTORY_GRAPH_DISPLAY_MODE, normalizedSettings.historyGraphDisplayMode.name)
             .apply()
         _settings.value = _settings.value + (type to normalizedSettings)
     }
@@ -112,7 +118,13 @@ class ExerciseSettingsStore(context: Context) {
             recoveryPrefixSeconds = preferences.getString(prefix + KEY_RECOVERY_PREFIX_SECONDS, null)
                 ?.let(::parseCountdownPrefixSeconds)
                 ?: fallback.recoveryPrefixSeconds,
-            simplifiedStaGraphEnabled = preferences.getBoolean(prefix + KEY_SIMPLIFIED_STA_GRAPH_ENABLED, fallback.simplifiedStaGraphEnabled)
+            historyGraphDisplayMode = preferences.getString(prefix + KEY_HISTORY_GRAPH_DISPLAY_MODE, null)
+                ?.let { stored -> HistoryGraphDisplayMode.values().firstOrNull { it.name == stored } }
+                ?: if (preferences.getBoolean(prefix + KEY_SIMPLIFIED_STA_GRAPH_ENABLED, fallback.historyGraphDisplayMode == HistoryGraphDisplayMode.SIMPLIFIED)) {
+                    HistoryGraphDisplayMode.SIMPLIFIED
+                } else {
+                    HistoryGraphDisplayMode.FULL
+                }
         )
     }
 
@@ -133,6 +145,7 @@ class ExerciseSettingsStore(context: Context) {
         const val PREFERENCES_NAME = "exercise_settings"
         const val KEY_COUNTDOWN_ENABLED = "countdown_enabled"
         const val KEY_TIME_COUNTER_ENABLED = "time_counter_enabled"
+        const val KEY_HISTORY_GRAPH_DISPLAY_MODE = "history_graph_display_mode"
         const val KEY_COUNTDOWN_AUDIO_MODE = "countdown_audio_mode"
         const val KEY_VOICE_PROFILE = "voice_profile"
         const val KEY_ENABLED_AUDIO_CUES = "enabled_audio_cues"

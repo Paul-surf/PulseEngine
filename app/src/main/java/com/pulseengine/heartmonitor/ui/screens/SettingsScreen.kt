@@ -76,6 +76,7 @@ import com.pulseengine.heartmonitor.ui.AudioCue
 import com.pulseengine.heartmonitor.ui.CountdownAudioMode
 import com.pulseengine.heartmonitor.ui.ExerciseSettings
 import com.pulseengine.heartmonitor.ui.ExerciseSettingsStore
+import com.pulseengine.heartmonitor.ui.HistoryGraphDisplayMode
 import com.pulseengine.heartmonitor.ui.ExerciseViewModel
 import com.pulseengine.heartmonitor.ui.TimeStampRule
 import com.pulseengine.heartmonitor.ui.VoiceProfile
@@ -368,6 +369,8 @@ fun SettingsScreen(
             onToggle = { historyGatewayExpanded = !historyGatewayExpanded }
         ) {
             SettingsSubSection(title = "STA Details Graph Layout") {
+                val staGraphDisplayMode = profiles[ExerciseType.STA]?.historyGraphDisplayMode
+                    ?: HistoryGraphDisplayMode.SIMPLIFIED
                 Text(
                     "Choose how history graphs are displayed for STA exercises.",
                     color = LightGray,
@@ -375,14 +378,19 @@ fun SettingsScreen(
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
                 SettingsRadioRow(
-                    title = "Simplified version (toggle breath-hold / recovery)",
-                    selected = settings.simplifiedStaGraphEnabled,
-                    onClick = { settingsStore.update(selectedExerciseType, settings.copy(simplifiedStaGraphEnabled = true)) }
+                    title = "Simplified Toggles",
+                    selected = staGraphDisplayMode == HistoryGraphDisplayMode.SIMPLIFIED,
+                    onClick = { settingsStore.update(ExerciseType.STA, (profiles[ExerciseType.STA] ?: ExerciseSettings()).copy(historyGraphDisplayMode = HistoryGraphDisplayMode.SIMPLIFIED)) }
                 )
                 SettingsRadioRow(
-                    title = "Full version (4 detailed graphs for STA)",
-                    selected = !settings.simplifiedStaGraphEnabled,
-                    onClick = { settingsStore.update(selectedExerciseType, settings.copy(simplifiedStaGraphEnabled = false)) }
+                    title = "Complete Graphs",
+                    selected = staGraphDisplayMode == HistoryGraphDisplayMode.COMPLEX,
+                    onClick = { settingsStore.update(ExerciseType.STA, (profiles[ExerciseType.STA] ?: ExerciseSettings()).copy(historyGraphDisplayMode = HistoryGraphDisplayMode.COMPLEX)) }
+                )
+                SettingsRadioRow(
+                    title = "Multiple Graphs",
+                    selected = staGraphDisplayMode == HistoryGraphDisplayMode.FULL,
+                    onClick = { settingsStore.update(ExerciseType.STA, (profiles[ExerciseType.STA] ?: ExerciseSettings()).copy(historyGraphDisplayMode = HistoryGraphDisplayMode.FULL)) }
                 )
             }
         }

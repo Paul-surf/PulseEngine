@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Brush
@@ -33,16 +34,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.pulseengine.heartmonitor.data.ExerciseType
+import com.pulseengine.heartmonitor.data.ExerciseEntity
 import com.pulseengine.heartmonitor.data.DiveSplitRecord
 import com.pulseengine.heartmonitor.bluetooth.model.MeasurementType
 import com.pulseengine.heartmonitor.ui.theme.*
 import com.pulseengine.heartmonitor.ui.ExerciseViewModel
 import com.pulseengine.heartmonitor.ui.ExerciseSettingsStore
+import com.pulseengine.heartmonitor.ui.HistoryGraphDisplayMode
 import com.pulseengine.heartmonitor.ui.apneaTableSplitLineFractions
 import com.pulseengine.heartmonitor.ui.formatGraphElapsedTime
 import com.pulseengine.heartmonitor.ui.formatGraphYAxisValue
@@ -53,6 +57,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.shape.CircleShape
@@ -77,6 +82,8 @@ data class ExerciseRecord(
     val recoveryHrData: List<Int> = emptyList(),
     val recoverySpo2Data: List<Int> = emptyList(),
     val recoveryDurationSeconds: Long = 0,
+    val breathUpHrData: List<Int> = emptyList(),
+    val breathUpSpo2Data: List<Int> = emptyList(),
     val apneaTableBreathHoldSplitsSeconds: List<Long> = emptyList(),
     val type: ExerciseType = ExerciseType.STANDARD,
     val isFavorite: Boolean = false,
@@ -104,7 +111,6 @@ fun HistoryScreen(
     val allExercises by viewModel?.allExercises?.collectAsState(initial = emptyList()) ?: remember { mutableStateOf(emptyList()) }
     val favoriteExercises by viewModel?.favoriteExercises?.collectAsState(initial = emptyList()) ?: remember { mutableStateOf(emptyList()) }
     val settings by settingsStore?.settings?.collectAsState() ?: remember { mutableStateOf(emptyMap()) }
-    val isSimplifiedStaGraph = settings[ExerciseType.STA]?.simplifiedStaGraphEnabled ?: true
     
     var currentFilter by remember { mutableStateOf(HistoryFilter.ALL) }
 
@@ -139,7 +145,7 @@ fun HistoryScreen(
     } else {
         ExerciseDetail(
             exercise = selectedExercise!!,
-            isSimplifiedStaGraph = isSimplifiedStaGraph,
+            historyGraphDisplayMode = settings[selectedExercise!!.type]?.historyGraphDisplayMode ?: HistoryGraphDisplayMode.SIMPLIFIED,
             onBack = { selectedExercise = null },
             onUpdate = { name, effort, type -> viewModel?.updateExercise(selectedExercise!!.id, name, effort, type) },
             onToggleFavorite = { id, isFav -> viewModel?.toggleFavorite(id, isFav) }
@@ -547,7 +553,7 @@ fun HistoryItem(
 @Composable
 fun ExerciseDetail(
     exercise: ExerciseRecord,
-    isSimplifiedStaGraph: Boolean = true,
+    historyGraphDisplayMode: HistoryGraphDisplayMode = HistoryGraphDisplayMode.SIMPLIFIED,
     onBack: () -> Unit,
     onUpdate: (String, Int, ExerciseType) -> Unit,
     onToggleFavorite: (Int, Boolean) -> Unit = { _, _ -> }
@@ -558,7 +564,10 @@ fun ExerciseDetail(
     var editType by remember { mutableStateOf(exercise.type) }
     var showDetailedGraph by remember { mutableStateOf(false) }
     var detailedGraphIsRecovery by remember { mutableStateOf(false) }
+    var detailedGraphIsBreathUp by remember { mutableStateOf(false) }
+    var detailedGraphIsTimeline by remember { mutableStateOf(false) }
     var showDiveSplitDetails by remember { mutableStateOf(false) }
+    var showExerciseSummary by remember(exercise.id) { mutableStateOf(false) }
     var detailedMetricType by remember { mutableStateOf<MeasurementType>(MeasurementType.HEART_RATE) }
     val apneaTableSplitSeconds = if (exercise.type in setOf(ExerciseType.CO2, ExerciseType.O2)) {
         exercise.apneaTableBreathHoldSplitsSeconds
@@ -567,15 +576,38 @@ fun ExerciseDetail(
     }
 
     if (showDetailedGraph) {
+        val timelineHoldSeconds = exercise.actualBreathHoldSeconds.takeIf { it > 0L } ?: exercise.durationSeconds
+        val timelineDurationSeconds = exercise.breathUpDurationSeconds + timelineHoldSeconds + exercise.recoveryDurationSeconds
+        val timelineBoundaries = buildList {
+            if (exercise.breathUpDurationSeconds > 0L) add(exercise.breathUpDurationSeconds to "BREATH-HOLD")
+            if (exercise.recoveryDurationSeconds > 0L) add((exercise.breathUpDurationSeconds + timelineHoldSeconds) to "RECOVERY")
+        }
+        val timelineData = when (detailedMetricType) {
+            MeasurementType.HEART_RATE -> exercise.breathUpHrData + exercise.hrData + exercise.recoveryHrData
+            MeasurementType.SPO2 -> exercise.breathUpSpo2Data + exercise.spo2Data + exercise.recoverySpo2Data
+            else -> emptyList()
+        }
         val hasRecoveryForMetric = when (detailedMetricType) {
             MeasurementType.HEART_RATE -> exercise.recoveryHrData.isNotEmpty()
             MeasurementType.SPO2 -> exercise.recoverySpo2Data.isNotEmpty()
             else -> false
         }
-        val phaseTitle = if (detailedGraphIsRecovery) "Recovery " else "Breath-Hold "
-        val title = phaseTitle + if (detailedMetricType == MeasurementType.HEART_RATE) "Heart Rate" else "SpO₂"
+        val hasBreathUpForMetric = when (detailedMetricType) {
+            MeasurementType.HEART_RATE -> exercise.breathUpHrData.isNotEmpty()
+            MeasurementType.SPO2 -> exercise.breathUpSpo2Data.isNotEmpty()
+            else -> false
+        }
+        val metricTitle = if (detailedMetricType == MeasurementType.HEART_RATE) "Heart Rate" else "SpO₂"
+        val phaseTitle = when {
+            detailedGraphIsBreathUp -> "Breath-Up "
+            detailedGraphIsRecovery -> "Recovery "
+            else -> "Breath-Hold "
+        }
+        val title = if (detailedGraphIsTimeline) "Full STA Timeline · $metricTitle" else phaseTitle + metricTitle
         val label = if (detailedMetricType == MeasurementType.HEART_RATE) "Pulse (BPM)" else "Oxygen (%)"
-        val data = when {
+        val data = if (detailedGraphIsTimeline) timelineData else when {
+            detailedGraphIsBreathUp && detailedMetricType == MeasurementType.HEART_RATE -> exercise.breathUpHrData
+            detailedGraphIsBreathUp -> exercise.breathUpSpo2Data
             detailedGraphIsRecovery && detailedMetricType == MeasurementType.HEART_RATE -> exercise.recoveryHrData
             detailedGraphIsRecovery -> exercise.recoverySpo2Data
             detailedMetricType == MeasurementType.HEART_RATE -> exercise.hrData
@@ -583,7 +615,8 @@ fun ExerciseDetail(
         }
         val color = if (detailedMetricType == MeasurementType.HEART_RATE) RedAccent else Color(0xFF00BFFF)
         val min = if (detailedMetricType == MeasurementType.HEART_RATE) 0f else 50f
-        val graphDuration = when {
+        val graphDuration = if (detailedGraphIsTimeline) timelineDurationSeconds else when {
+            detailedGraphIsBreathUp -> exercise.breathUpDurationSeconds
             detailedGraphIsRecovery -> exercise.recoveryDurationSeconds
             exercise.type == ExerciseType.STA && exercise.actualBreathHoldSeconds > 0 -> exercise.actualBreathHoldSeconds
             else -> exercise.durationSeconds
@@ -596,16 +629,40 @@ fun ExerciseDetail(
             durationSeconds = graphDuration,
             accentColor = color,
             minRange = min,
-            splitSeconds = apneaTableSplitSeconds,
-            hasRecoveryOption = isSimplifiedStaGraph && exercise.type == ExerciseType.STA && hasRecoveryForMetric,
+            splitSeconds = if (detailedGraphIsTimeline) emptyList() else apneaTableSplitSeconds,
+            phaseBoundaries = if (detailedGraphIsTimeline) timelineBoundaries else emptyList(),
+            hasRecoveryOption = !detailedGraphIsTimeline && historyGraphDisplayMode == HistoryGraphDisplayMode.SIMPLIFIED && exercise.type == ExerciseType.STA && hasRecoveryForMetric,
+            hasBreathUpOption = !detailedGraphIsTimeline && historyGraphDisplayMode == HistoryGraphDisplayMode.SIMPLIFIED && exercise.type == ExerciseType.STA && hasBreathUpForMetric,
             isRecovery = detailedGraphIsRecovery,
-            onToggleRecovery = { detailedGraphIsRecovery = it },
+            isBreathUp = detailedGraphIsBreathUp,
+            onToggleRecovery = { detailedGraphIsRecovery = it; detailedGraphIsBreathUp = false },
+            onToggleBreathUp = { selected -> detailedGraphIsBreathUp = selected; if (selected) detailedGraphIsRecovery = false },
             onDismiss = { showDetailedGraph = false }
         )
     }
 
     if (showDiveSplitDetails) {
         DiveSplitsDialog(exercise = exercise, onDismiss = { showDiveSplitDetails = false })
+    }
+    if (showExerciseSummary) {
+        ExerciseSummaryOverlay(
+            exercise = ExerciseEntity(
+                id = exercise.id,
+                name = exercise.name,
+                dateMillis = exercise.dateMillis,
+                durationSeconds = exercise.durationSeconds,
+                avgHr = exercise.avgHr,
+                effort = exercise.effort,
+                hrData = exercise.hrData,
+                spo2Data = exercise.spo2Data,
+                exerciseType = exercise.type,
+                actualBreathHoldSeconds = exercise.actualBreathHoldSeconds,
+                divePoolLengthMeters = exercise.divePoolLengthMeters,
+                diveSplits = exercise.diveSplits
+            ),
+            graphMode = historyGraphDisplayMode,
+            onDismiss = { showExerciseSummary = false }
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -694,6 +751,8 @@ fun ExerciseDetail(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     DiveHistorySummary(exercise = exercise, onOpenSplits = { showDiveSplitDetails = true })
+                    Spacer(modifier = Modifier.height(12.dp))
+                    DiveVisualizationPanel(exercise = exercise)
                 }
                 
                 if (exercise.type == ExerciseType.STA && exercise.breathUpDurationSeconds > 0 && exercise.recoveryDurationSeconds > 0) {
@@ -800,7 +859,58 @@ fun ExerciseDetail(
                 }
 
                 if (exercise.type == ExerciseType.STA) {
-                    if (isSimplifiedStaGraph) {
+                    if (historyGraphDisplayMode == HistoryGraphDisplayMode.COMPLEX) {
+                        val holdSeconds = exercise.actualBreathHoldSeconds.takeIf { it > 0L } ?: exercise.durationSeconds
+                        val timelineDuration = (exercise.breathUpDurationSeconds + holdSeconds + exercise.recoveryDurationSeconds).coerceAtLeast(0L)
+                        val phaseBoundaries = buildList {
+                            if (exercise.breathUpDurationSeconds > 0L) add(exercise.breathUpDurationSeconds to "BREATH-HOLD")
+                            if (exercise.recoveryDurationSeconds > 0L) add((exercise.breathUpDurationSeconds + holdSeconds) to "RECOVERY")
+                        }
+                        val heartRateTimeline = exercise.breathUpHrData + exercise.hrData + exercise.recoveryHrData
+                        val spo2Timeline = exercise.breathUpSpo2Data + exercise.spo2Data + exercise.recoverySpo2Data
+
+                        if (heartRateTimeline.isNotEmpty()) {
+                            Text("Full STA Pulse Timeline (BPM)", color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            Box(modifier = Modifier.clickable {
+                                detailedMetricType = MeasurementType.HEART_RATE
+                                detailedGraphIsRecovery = false
+                                detailedGraphIsTimeline = true
+                                showDetailedGraph = true
+                            }) {
+                                MetricGraphBox(
+                                    data = heartRateTimeline,
+                                    durationSeconds = timelineDuration,
+                                    accentColor = RedAccent,
+                                    phaseBoundaries = phaseBoundaries,
+                                    showSummary = true,
+                                    graphHeight = 360.dp
+                                )
+                            }
+                        }
+                        if (spo2Timeline.isNotEmpty()) {
+                            if (heartRateTimeline.isNotEmpty()) Spacer(modifier = Modifier.height(24.dp))
+                            Text("Full STA SpO₂ Timeline (%)", color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            Box(modifier = Modifier.clickable {
+                                detailedMetricType = MeasurementType.SPO2
+                                detailedGraphIsRecovery = false
+                                detailedGraphIsTimeline = true
+                                showDetailedGraph = true
+                            }) {
+                                MetricGraphBox(
+                                    data = spo2Timeline,
+                                    durationSeconds = timelineDuration,
+                                    accentColor = Color(0xFF00BFFF),
+                                    minRange = 50f,
+                                    phaseBoundaries = phaseBoundaries,
+                                    showSummary = true,
+                                    graphHeight = 360.dp
+                                )
+                            }
+                        }
+                        if (heartRateTimeline.isEmpty() && spo2Timeline.isEmpty()) {
+                            Text("No STA pulse or SpO₂ data recorded for this session.", color = LightGray, fontSize = 14.sp)
+                        }
+                    } else if (historyGraphDisplayMode == HistoryGraphDisplayMode.SIMPLIFIED) {
                         if (exercise.hrData.isNotEmpty()) {
                             Text(
                                 "Breath-Hold Pulse (BPM)",
@@ -811,6 +921,8 @@ fun ExerciseDetail(
                             Box(modifier = Modifier.clickable { 
                                 detailedMetricType = MeasurementType.HEART_RATE
                                 detailedGraphIsRecovery = false
+                                detailedGraphIsBreathUp = false
+                                detailedGraphIsTimeline = false
                                 showDetailedGraph = true 
                             }) {
                                 MetricGraphBox(
@@ -827,6 +939,8 @@ fun ExerciseDetail(
                             Box(modifier = Modifier.clickable {
                                 detailedMetricType = MeasurementType.SPO2
                                 detailedGraphIsRecovery = false
+                                detailedGraphIsBreathUp = false
+                                detailedGraphIsTimeline = false
                                 showDetailedGraph = true
                             }) {
                                 MetricGraphBox(data = exercise.spo2Data, durationSeconds = breathHoldDurationSeconds, accentColor = Color(0xFF00BFFF), minRange = 50f)
@@ -835,8 +949,22 @@ fun ExerciseDetail(
                             Text("No SpO₂ data recorded for this session.", color = LightGray, fontSize = 14.sp)
                         }
                     } else {
-                        // 4 graphs layout for STA (Old version)
+                        // Full layout: separate Breath-Up, Breath-Hold, and Recovery graphs for each metric.
                         var hasRenderedAnyStaGraph = false
+
+                        if (exercise.breathUpHrData.isNotEmpty()) {
+                            hasRenderedAnyStaGraph = true
+                            Text("Breath-Up Pulse (BPM)", color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            Box(modifier = Modifier.clickable {
+                                detailedMetricType = MeasurementType.HEART_RATE
+                                detailedGraphIsBreathUp = true
+                                detailedGraphIsRecovery = false
+                                detailedGraphIsTimeline = false
+                                showDetailedGraph = true
+                            }) {
+                                MetricGraphBox(data = exercise.breathUpHrData, durationSeconds = exercise.breathUpDurationSeconds, accentColor = RedAccent)
+                            }
+                        }
                         
                         if (exercise.hrData.isNotEmpty()) {
                             hasRenderedAnyStaGraph = true
@@ -849,12 +977,15 @@ fun ExerciseDetail(
                             Box(modifier = Modifier.clickable { 
                                 detailedMetricType = MeasurementType.HEART_RATE
                                 detailedGraphIsRecovery = false
+                                detailedGraphIsBreathUp = false
+                                detailedGraphIsTimeline = false
                                 showDetailedGraph = true 
                             }) {
                                 MetricGraphBox(
                                     data = exercise.hrData,
                                     durationSeconds = breathHoldDurationSeconds,
-                                    accentColor = RedAccent
+                                    accentColor = RedAccent,
+                                    showSummary = historyGraphDisplayMode == HistoryGraphDisplayMode.COMPLEX
                                 )
                             }
                         }
@@ -871,13 +1002,31 @@ fun ExerciseDetail(
                             Box(modifier = Modifier.clickable { 
                                 detailedMetricType = MeasurementType.HEART_RATE
                                 detailedGraphIsRecovery = true
+                                detailedGraphIsBreathUp = false
+                                detailedGraphIsTimeline = false
                                 showDetailedGraph = true 
                             }) {
                                 MetricGraphBox(
                                     data = exercise.recoveryHrData,
                                     durationSeconds = exercise.recoveryDurationSeconds,
-                                    accentColor = RedAccent
+                                    accentColor = RedAccent,
+                                    showSummary = historyGraphDisplayMode == HistoryGraphDisplayMode.COMPLEX
                                 )
+                            }
+                        }
+
+                        if (exercise.breathUpSpo2Data.isNotEmpty()) {
+                            if (hasRenderedAnyStaGraph) Spacer(modifier = Modifier.height(24.dp))
+                            hasRenderedAnyStaGraph = true
+                            Text("Breath-Up SpO₂ (%)", color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                            Box(modifier = Modifier.clickable {
+                                detailedMetricType = MeasurementType.SPO2
+                                detailedGraphIsBreathUp = true
+                                detailedGraphIsRecovery = false
+                                detailedGraphIsTimeline = false
+                                showDetailedGraph = true
+                            }) {
+                                MetricGraphBox(data = exercise.breathUpSpo2Data, durationSeconds = exercise.breathUpDurationSeconds, accentColor = Color(0xFF00BFFF), minRange = 50f)
                             }
                         }
 
@@ -893,13 +1042,16 @@ fun ExerciseDetail(
                             Box(modifier = Modifier.clickable {
                                 detailedMetricType = MeasurementType.SPO2
                                 detailedGraphIsRecovery = false
+                                detailedGraphIsBreathUp = false
+                                detailedGraphIsTimeline = false
                                 showDetailedGraph = true
                             }) {
                                 MetricGraphBox(
                                     data = exercise.spo2Data,
                                     durationSeconds = breathHoldDurationSeconds,
                                     accentColor = Color(0xFF00BFFF),
-                                    minRange = 50f
+                                    minRange = 50f,
+                                    showSummary = historyGraphDisplayMode == HistoryGraphDisplayMode.COMPLEX
                                 )
                             }
                         }
@@ -916,18 +1068,21 @@ fun ExerciseDetail(
                             Box(modifier = Modifier.clickable {
                                 detailedMetricType = MeasurementType.SPO2
                                 detailedGraphIsRecovery = true
+                                detailedGraphIsBreathUp = false
+                                detailedGraphIsTimeline = false
                                 showDetailedGraph = true
                             }) {
                                 MetricGraphBox(
                                     data = exercise.recoverySpo2Data,
                                     durationSeconds = exercise.recoveryDurationSeconds,
                                     accentColor = Color(0xFF00BFFF),
-                                    minRange = 50f
+                                    minRange = 50f,
+                                    showSummary = historyGraphDisplayMode == HistoryGraphDisplayMode.COMPLEX
                                 )
                             }
                         }
 
-                        if (exercise.spo2Data.isEmpty() && exercise.recoverySpo2Data.isEmpty()) {
+                        if (exercise.breathUpSpo2Data.isEmpty() && exercise.spo2Data.isEmpty() && exercise.recoverySpo2Data.isEmpty()) {
                             if (hasRenderedAnyStaGraph) Spacer(modifier = Modifier.height(24.dp))
                             Text("No SpO₂ data recorded for this session.", color = LightGray, fontSize = 14.sp)
                         }
@@ -939,13 +1094,27 @@ fun ExerciseDetail(
                     SleepScoreBlock(exercise = exercise)
                 }
 
-                val hasRecoveryData = exercise.recoveryHrData.isNotEmpty() || exercise.recoverySpo2Data.isNotEmpty()
+                val hasStaData = exercise.breathUpHrData.isNotEmpty() || exercise.breathUpSpo2Data.isNotEmpty() ||
+                    exercise.recoveryHrData.isNotEmpty() || exercise.recoverySpo2Data.isNotEmpty()
                 if (exercise.hrData.isEmpty() && exercise.spo2Data.isEmpty() &&
-                    (exercise.type != ExerciseType.STA || !hasRecoveryData) && exercise.type != ExerciseType.DIVE) {
+                    (exercise.type != ExerciseType.STA || !hasStaData) && exercise.type != ExerciseType.DIVE) {
                     Box(modifier = Modifier.fillMaxWidth().height(200.dp).background(DarkSurface, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                         Text("No data recorded", color = LightGray)
                     }
                 }
+
+                Spacer(modifier = Modifier.height(24.dp))
+                Button(
+                    onClick = { showExerciseSummary = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = PureWhite, contentColor = Color.Black),
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(Icons.Filled.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("REPLAY EXERCISE SUMMARY", fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp)
+                }
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -1063,6 +1232,398 @@ private fun DiveHistoryMetricRow(label: String, value: String) {
     }
 }
 
+private data class DiveLengthSegment(
+    val startDistanceMeters: Int,
+    val endDistanceMeters: Int,
+    val swimDurationSeconds: Double,
+    val wallRotationSeconds: Double?,
+    val isPartialLength: Boolean
+)
+
+private data class WallRotationDatum(
+    val segmentIndex: Int,
+    val distanceMeters: Int,
+    val durationSeconds: Double
+)
+
+private fun diveLengthSegments(exercise: ExerciseRecord): List<DiveLengthSegment> {
+    val poolLength = exercise.divePoolLengthMeters.takeIf { it == 25 || it == 50 } ?: 25
+    val totalDistance = exercise.diveLengthMeters.coerceAtLeast(0)
+    var distance = 0
+
+    return exercise.diveSplits.mapNotNull { split ->
+        val remainingDistance = (totalDistance - distance).coerceAtLeast(0)
+        val segmentDistance = if (split.endedAtWallTouch) minOf(poolLength, remainingDistance) else remainingDistance
+        val swimSeconds = split.swimDurationMillis.coerceAtLeast(0L) / 1000.0
+        val rotationSeconds = split.wallRotationMillis
+            ?.takeIf { split.endedAtWallTouch && it > 0L }
+            ?.div(1000.0)
+        val segment = if (segmentDistance > 0 && swimSeconds > 0.0) {
+            DiveLengthSegment(
+                startDistanceMeters = distance,
+                endDistanceMeters = distance + segmentDistance,
+                swimDurationSeconds = swimSeconds,
+                wallRotationSeconds = rotationSeconds,
+                isPartialLength = segmentDistance < poolLength
+            )
+        } else {
+            null
+        }
+        distance += segmentDistance
+        segment
+    }
+}
+
+@Composable
+private fun DiveVisualizationPanel(exercise: ExerciseRecord) {
+    val segments = remember(exercise.id, exercise.diveSplits, exercise.diveLengthMeters, exercise.divePoolLengthMeters) {
+        diveLengthSegments(exercise)
+    }
+    var showGraphDialog by remember(exercise.id) { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(DarkSurface, RoundedCornerShape(12.dp))
+            .silverGlow()
+            .clickable { showGraphDialog = true }
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("DIVE TIMES", color = PureWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Tap to explore your swim", color = LightGray, fontSize = 12.sp)
+            }
+            Text("EXPLORE  ›", color = RedAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+
+        if (segments.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().height(145.dp), contentAlignment = Alignment.Center) {
+                Text("No swimming split data is available for this session.", color = LightGray, fontSize = 13.sp)
+            }
+        } else {
+            DiveLengthPerformanceChart(
+                segments = segments,
+                width = null,
+                height = 145.dp,
+                selectedSegmentIndex = -1,
+                onSelectSegment = null
+            )
+        }
+    }
+
+    if (showGraphDialog) {
+        DiveVisualizationDialog(exercise = exercise, segments = segments, onDismiss = { showGraphDialog = false })
+    }
+}
+
+@Composable
+private fun DiveVisualizationDialog(
+    exercise: ExerciseRecord,
+    segments: List<DiveLengthSegment>,
+    onDismiss: () -> Unit
+) {
+    var selectedGraph by remember(exercise.id) { mutableIntStateOf(0) }
+    var selectedSegment by remember(exercise.id) { mutableIntStateOf(-1) }
+
+    LaunchedEffect(selectedGraph) {
+        selectedSegment = -1
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.7f).padding(16.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = DarkBackground
+        ) {
+          Box(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).silverGlow()) {
+            Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (selectedGraph == 0) "Dive Times" else "Wall Rotations",
+                        color = PureWhite,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close graph", tint = LightGray)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .background(DarkSurface, RoundedCornerShape(21.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("Dive Times", "Wall Rotations").forEachIndexed { index, title ->
+                        val selected = selectedGraph == index
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (selected) RedAccent else Color.Transparent)
+                                .clickable {
+                                    selectedGraph = index
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                title,
+                                color = if (selected) PureWhite else LightGray,
+                                fontSize = 9.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+
+                if (segments.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                        Text("No swimming split data is available for this session.", color = LightGray, fontSize = 13.sp)
+                    }
+                } else {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp)
+                    ) {
+                        val graphWidth = maxWidth
+                        if (selectedGraph == 0) {
+                                DiveLengthPerformanceChart(
+                                    segments = segments,
+                                    width = graphWidth,
+                                    height = 305.dp,
+                                    selectedSegmentIndex = selectedSegment,
+                                    onSelectSegment = { selectedSegment = it }
+                                )
+                        } else {
+                            DiveWallRotationChart(
+                                segments = segments,
+                                width = graphWidth,
+                                height = 305.dp,
+                                selectedSegmentIndex = selectedSegment,
+                                onSelectSegment = { selectedSegment = it }
+                            )
+                        }
+                    }
+
+                    val selected = segments.getOrNull(selectedSegment)
+                    if (selected != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val selectedDetail = if (selectedGraph == 0) {
+                            "${if (selected.isPartialLength) "Partial length " else "Length "}${selected.startDistanceMeters}–${selected.endDistanceMeters} m · " +
+                                "${String.format(Locale.US, "%.1f", selected.swimDurationSeconds)} s swim"
+                        } else {
+                            "Wall rotation after ${selected.endDistanceMeters} m · " +
+                                (selected.wallRotationSeconds?.let { "${String.format(Locale.US, "%.2f", it)} s" } ?: "not recorded")
+                        }
+                        Text(selectedDetail, color = PureWhite, fontSize = 12.sp)
+                    }
+                }
+            }
+          }
+        }
+    }
+}
+
+@Composable
+private fun DiveLengthPerformanceChart(
+    segments: List<DiveLengthSegment>,
+    width: Dp?,
+    height: Dp,
+    selectedSegmentIndex: Int,
+    onSelectSegment: ((Int) -> Unit)?
+) {
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val completeLengthIndices = segments.indices.filterNot { segments[it].isPartialLength }
+    val fastestIndex = completeLengthIndices.minByOrNull { segments[it].swimDurationSeconds }
+    val slowestIndex = completeLengthIndices.maxByOrNull { segments[it].swimDurationSeconds }
+    val maxDuration = (segments.maxOfOrNull { it.swimDurationSeconds } ?: 1.0).let { (it * 1.2).coerceAtLeast(1.0) }
+    val canvasModifier = width?.let { Modifier.width(it) } ?: Modifier.fillMaxWidth()
+
+    Column(modifier = canvasModifier) {
+      Canvas(
+          modifier = Modifier
+              .fillMaxWidth()
+              .height(height)
+              .then(
+                  if (onSelectSegment == null) Modifier else Modifier.pointerInput(segments) {
+                      detectTapGestures { tap ->
+                          val left = with(density) { 48.dp.toPx() }
+                          val right = with(density) { 8.dp.toPx() }
+                          val plotWidth = (size.width - left - right).coerceAtLeast(1f)
+                          val position = ((tap.x - left) / plotWidth).coerceIn(0f, 0.9999f)
+                          onSelectSegment?.invoke((position * segments.size).toInt().coerceIn(0, segments.lastIndex))
+                      }
+                  }
+              )
+      ) {
+        val left = 48.dp.toPx()
+        val right = 8.dp.toPx()
+        val top = 16.dp.toPx()
+        val bottom = 36.dp.toPx()
+        val plotWidth = size.width - left - right
+        val plotHeight = size.height - top - bottom
+        if (plotWidth <= 0f || plotHeight <= 0f) return@Canvas
+
+        for (tick in 0..3) {
+            val fraction = tick / 3f
+            val y = top + plotHeight * (1f - fraction)
+            drawLine(LightGray.copy(alpha = 0.22f), Offset(left, y), Offset(left + plotWidth, y), 1.dp.toPx())
+            drawText(
+                textMeasurer,
+                String.format(Locale.US, "%.0f", maxDuration * fraction),
+                topLeft = Offset(4.dp.toPx(), y - 7.dp.toPx()),
+                style = TextStyle(color = LightGray, fontSize = 10.sp)
+            )
+        }
+        val slotWidth = plotWidth / segments.size
+        segments.forEachIndexed { index, segment ->
+            val barWidth = (slotWidth * 0.56f).coerceAtLeast(5.dp.toPx())
+            val barHeight = plotHeight * (segment.swimDurationSeconds / maxDuration).toFloat()
+            val x = left + slotWidth * index + (slotWidth - barWidth) / 2f
+            val y = top + plotHeight - barHeight
+            val color = when (index) {
+                fastestIndex -> PurpleAccent
+                slowestIndex -> RedAccent
+                else -> RedAccent.copy(alpha = 0.62f)
+            }
+            drawRoundRect(
+                color = if (selectedSegmentIndex == index) PureWhite else color,
+                topLeft = Offset(x, y),
+                size = Size(barWidth, barHeight.coerceAtLeast(2.dp.toPx())),
+                cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+            )
+            val label = "${segment.endDistanceMeters}m${if (segment.isPartialLength) "*" else ""}"
+            val layout = textMeasurer.measure(label, TextStyle(color = LightGray, fontSize = if (segments.size > 8) 8.sp else 9.sp))
+            drawText(layout, topLeft = Offset(x + barWidth / 2f - layout.size.width / 2f, top + plotHeight + 7.dp.toPx()))
+        }
+    }
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          fastestIndex?.let { index ->
+              Text("Fastest · ${segments[index].endDistanceMeters} m · ${String.format(Locale.US, "%.1f", segments[index].swimDurationSeconds)} s", color = PurpleAccent, fontSize = 10.sp)
+          }
+          slowestIndex?.let { index ->
+              Text("Slowest · ${segments[index].endDistanceMeters} m · ${String.format(Locale.US, "%.1f", segments[index].swimDurationSeconds)} s", color = RedAccent, fontSize = 10.sp)
+          }
+      }
+      Text("Time taken (seconds) · * partial length · fastest/slowest compare full lengths", color = LightGray, fontSize = 10.sp)
+  }
+}
+
+@Composable
+private fun DiveWallRotationChart(
+    segments: List<DiveLengthSegment>,
+    width: Dp?,
+    height: Dp,
+    selectedSegmentIndex: Int,
+    onSelectSegment: ((Int) -> Unit)?
+) {
+    val rotations = segments.mapIndexedNotNull { index, segment ->
+        segment.wallRotationSeconds?.let { duration ->
+            WallRotationDatum(index, segment.endDistanceMeters, duration)
+        }
+    }
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val shortest = rotations.minByOrNull { it.durationSeconds }
+    val longest = rotations.maxByOrNull { it.durationSeconds }
+    val maxDuration = (rotations.maxOfOrNull { it.durationSeconds } ?: 1.0).let { (it * 1.2).coerceAtLeast(1.0) }
+    val chartModifier = width?.let { Modifier.width(it) } ?: Modifier.fillMaxWidth()
+
+    Column(modifier = chartModifier) {
+        if (rotations.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.Center) {
+                Text("No wall rotation durations were recorded.", color = LightGray, fontSize = 13.sp)
+            }
+        } else {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(height)
+                    .then(
+                        if (onSelectSegment == null) Modifier else Modifier.pointerInput(rotations) {
+                            detectTapGestures { tap ->
+                                val left = with(density) { 48.dp.toPx() }
+                                val right = with(density) { 8.dp.toPx() }
+                                val plotWidth = (size.width - left - right).coerceAtLeast(1f)
+                                val position = ((tap.x - left) / plotWidth).coerceIn(0f, 0.9999f)
+                                val rotation = rotations[(position * rotations.size).toInt()]
+                                onSelectSegment?.invoke(rotation.segmentIndex)
+                            }
+                        }
+                    )
+            ) {
+                val left = 48.dp.toPx()
+                val right = 8.dp.toPx()
+                val top = 16.dp.toPx()
+                val bottom = 36.dp.toPx()
+                val plotWidth = size.width - left - right
+                val plotHeight = size.height - top - bottom
+                if (plotWidth <= 0f || plotHeight <= 0f) return@Canvas
+
+                for (tick in 0..3) {
+                    val fraction = tick / 3f
+                    val y = top + plotHeight * (1f - fraction)
+                    drawLine(LightGray.copy(alpha = 0.22f), Offset(left, y), Offset(left + plotWidth, y), 1.dp.toPx())
+                    drawText(
+                        textMeasurer,
+                        String.format(Locale.US, "%.1f", maxDuration * fraction),
+                        topLeft = Offset(4.dp.toPx(), y - 7.dp.toPx()),
+                        style = TextStyle(color = LightGray, fontSize = 10.sp)
+                    )
+                }
+
+                val slotWidth = plotWidth / rotations.size
+                rotations.forEachIndexed { index, rotation ->
+                    val barWidth = (slotWidth * 0.56f).coerceAtLeast(5.dp.toPx())
+                    val barHeight = plotHeight * (rotation.durationSeconds / maxDuration).toFloat()
+                    val x = left + slotWidth * index + (slotWidth - barWidth) / 2f
+                    val y = top + plotHeight - barHeight
+                    val color = when (rotation) {
+                        shortest -> PurpleAccent
+                        longest -> RedAccent
+                        else -> RedAccent.copy(alpha = 0.62f)
+                    }
+                    drawRoundRect(
+                        color = if (selectedSegmentIndex == rotation.segmentIndex) PureWhite else color,
+                        topLeft = Offset(x, y),
+                        size = Size(barWidth, barHeight.coerceAtLeast(2.dp.toPx())),
+                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                    )
+                    val label = "${rotation.distanceMeters}m"
+                    val layout = textMeasurer.measure(label, TextStyle(color = LightGray, fontSize = if (rotations.size > 8) 8.sp else 9.sp))
+                    drawText(layout, topLeft = Offset(x + barWidth / 2f - layout.size.width / 2f, top + plotHeight + 7.dp.toPx()))
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                shortest?.let {
+                    Text("Shortest · ${it.distanceMeters} m · ${String.format(Locale.US, "%.2f", it.durationSeconds)} s", color = PurpleAccent, fontSize = 10.sp)
+                }
+                longest?.let {
+                    Text("Longest · ${it.distanceMeters} m · ${String.format(Locale.US, "%.2f", it.durationSeconds)} s", color = RedAccent, fontSize = 10.sp)
+                }
+            }
+            Text("Wall rotation time (seconds) · each bar follows the length marker", color = LightGray, fontSize = 10.sp)
+        }
+    }
+}
+
 @Composable
 private fun DiveSplitsDialog(exercise: ExerciseRecord, onDismiss: () -> Unit) {
     val splitLengthMeters = exercise.divePoolLengthMeters.takeIf { it == 25 || it == 50 } ?: 25
@@ -1149,11 +1710,20 @@ fun MetricGraphBox(
     durationSeconds: Long,
     accentColor: Color,
     minRange: Float = 0f,
-    splitSeconds: List<Long> = emptyList()
+    splitSeconds: List<Long> = emptyList(),
+    showSummary: Boolean = false,
+    phaseBoundaries: List<Pair<Long, String>> = emptyList(),
+    graphHeight: Dp = 260.dp,
+    complexGraph: Boolean = false,
+    revealProgress: Float = 1f,
+    showAxisLabels: Boolean = true
 ) {
-    Column(modifier = Modifier.fillMaxWidth().height(260.dp).padding(vertical = 8.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().height(graphHeight).padding(vertical = 8.dp)) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth().background(DarkSurface, RoundedCornerShape(12.dp)).silverGlow()) {
-            MetricGraphContent(data = data, durationSeconds = durationSeconds, accentColor = accentColor, minRange = minRange, splitSeconds = splitSeconds)
+            MetricGraphContent(data = data, durationSeconds = durationSeconds, accentColor = accentColor, minRange = minRange, splitSeconds = splitSeconds, phaseBoundaries = phaseBoundaries, isDetailed = complexGraph, revealProgress = revealProgress, showAxisLabels = showAxisLabels)
+        }
+        if ((showSummary || complexGraph) && data.isNotEmpty()) {
+            Text("Min ${data.minOrNull()} · Avg ${data.average().toInt()} · Max ${data.maxOrNull()}", color = LightGray, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp, start = 4.dp))
         }
     }
 }
@@ -1167,9 +1737,13 @@ fun DetailedMetricGraph(
     accentColor: Color,
     minRange: Float = 0f,
     splitSeconds: List<Long> = emptyList(),
+    phaseBoundaries: List<Pair<Long, String>> = emptyList(),
     hasRecoveryOption: Boolean = false,
+    hasBreathUpOption: Boolean = false,
     isRecovery: Boolean = false,
+    isBreathUp: Boolean = false,
     onToggleRecovery: (Boolean) -> Unit = {},
+    onToggleBreathUp: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var graphZoom by remember(data, title) { mutableFloatStateOf(1f) }
@@ -1191,7 +1765,71 @@ fun DetailedMetricGraph(
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close", tint = LightGray) }
                 }
 
-                if (hasRecoveryOption) {
+                if (hasRecoveryOption && hasBreathUpOption) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                            .height(38.dp)
+                            .background(DarkSurface, RoundedCornerShape(19.dp))
+                            .silverGlow()
+                            .padding(3.dp)
+                    ) {
+                        listOf("Breath-Up", "Breath-Hold", "Recovery").forEach { phase ->
+                            val selected = when (phase) {
+                                "Breath-Up" -> isBreathUp
+                                "Recovery" -> isRecovery
+                                else -> !isBreathUp && !isRecovery
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (selected) accentColor else Color.Transparent)
+                                    .clickable {
+                                        when (phase) {
+                                            "Breath-Up" -> onToggleBreathUp(true)
+                                            "Recovery" -> onToggleRecovery(true)
+                                            else -> { onToggleBreathUp(false); onToggleRecovery(false) }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(phase, color = if (selected) PureWhite else LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                } else if (hasBreathUpOption) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                            .height(38.dp)
+                            .background(DarkSurface, RoundedCornerShape(19.dp))
+                            .silverGlow()
+                            .padding(3.dp)
+                    ) {
+                        listOf("Active STA", "Breath-Up").forEach { phase ->
+                            val isUp = phase == "Breath-Up"
+                            val selected = if (isUp) isBreathUp else !isBreathUp && !isRecovery
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (selected) accentColor else Color.Transparent)
+                                    .clickable {
+                                        if (isUp) onToggleBreathUp(true)
+                                        else { onToggleBreathUp(false); onToggleRecovery(false) }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(phase, color = if (selected) PureWhite else LightGray, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                } else if (hasRecoveryOption) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1271,6 +1909,7 @@ fun DetailedMetricGraph(
                                 isDetailed = true,
                                 minRange = minRange,
                                 splitSeconds = splitSeconds,
+                                phaseBoundaries = phaseBoundaries,
                                 zoomLevel = graphZoom,
                                 showExactSeconds = graphZoom > 1f
                             )
@@ -1364,8 +2003,11 @@ fun MetricGraphContent(
     isDetailed: Boolean = false,
     minRange: Float = 0f,
     splitSeconds: List<Long> = emptyList(),
+    phaseBoundaries: List<Pair<Long, String>> = emptyList(),
     zoomLevel: Float = 1f,
-    showExactSeconds: Boolean = false
+    showExactSeconds: Boolean = false,
+    revealProgress: Float = 1f,
+    showAxisLabels: Boolean = true
 ) {
     val isSpo2 = accentColor == Color(0xFF00BFFF)
     val validatedData = data.filter { if (isSpo2) it in 50..100 else it > 0 }
@@ -1414,10 +2056,10 @@ fun MetricGraphContent(
                 val value = min + (i * stepSize); if (value > max) continue
                 val y = height - (height * ((value - min) / range))
                 drawLine(color = LightGray.copy(alpha = 0.5f), start = Offset(0f, y), end = Offset(width, y), strokeWidth = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f)))
-                if (drawYText) drawText(textMeasurer = textMeasurer, text = formatGraphYAxisValue(value), style = TextStyle(color = LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold), topLeft = Offset(-paddingStart + 4.dp.toPx(), y - 8.dp.toPx()))
+                if (drawYText && showAxisLabels) drawText(textMeasurer = textMeasurer, text = formatGraphYAxisValue(value), style = TextStyle(color = LightGray, fontSize = 10.sp, fontWeight = FontWeight.Bold), topLeft = Offset(-paddingStart + 4.dp.toPx(), y - 8.dp.toPx()))
             }
             drawLine(color = LightGray, start = Offset(0f, height), end = Offset(width, height), strokeWidth = 2.dp.toPx())
-            if (durationSeconds > 0L) {
+            if (durationSeconds > 0L && showAxisLabels) {
                 val targetIntervals = (width / 88.dp.toPx()).toInt().coerceIn(1, 11)
                 val minimumInterval = if (!showExactSeconds && durationSeconds >= 60L) 60L else 1L
                 val approximateInterval = kotlin.math.ceil(durationSeconds.toDouble() / targetIntervals).toLong().coerceAtLeast(minimumInterval)
@@ -1469,12 +2111,32 @@ fun MetricGraphContent(
                 }
                 fillPath.lineTo(points.last().x, height); fillPath.close()
             }
-            drawIntoCanvas { canvas ->
-                val paint = android.graphics.Paint().apply { isAntiAlias = true; style = android.graphics.Paint.Style.STROKE; strokeWidth = 4.dp.toPx(); color = accentColor.toArgb(); setShadowLayer(20f, 0f, 0f, accentColor.copy(alpha = 0.8f).toArgb()) }
-                canvas.nativeCanvas.drawPath(path.asAndroidPath(), paint)
+            clipRect(right = width * revealProgress.coerceIn(0f, 1f)) {
+                drawIntoCanvas { canvas ->
+                    val paint = android.graphics.Paint().apply { isAntiAlias = true; style = android.graphics.Paint.Style.STROKE; strokeWidth = 4.dp.toPx(); color = accentColor.toArgb(); setShadowLayer(20f, 0f, 0f, accentColor.copy(alpha = 0.8f).toArgb()) }
+                    canvas.nativeCanvas.drawPath(path.asAndroidPath(), paint)
+                }
+                drawPath(path = fillPath, brush = Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.4f), Color.Transparent), 0f, height))
+                drawPath(path = path, color = accentColor, style = Stroke(width = 3.dp.toPx()))
             }
-            drawPath(path = fillPath, brush = Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.4f), Color.Transparent), 0f, height))
-            drawPath(path = path, color = accentColor, style = Stroke(width = 3.dp.toPx()))
+
+            if (durationSeconds > 0L) {
+                phaseBoundaries.forEach { (boundarySeconds, label) ->
+                    val fraction = boundarySeconds.toFloat() / durationSeconds
+                    if (fraction in 0f..1f) {
+                        val boundaryX = width * fraction
+                        drawLine(
+                            color = PureWhite.copy(alpha = 0.9f),
+                            start = Offset(boundaryX, 0f),
+                            end = Offset(boundaryX, height),
+                            strokeWidth = 2.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 5.dp.toPx()))
+                        )
+                        val labelLayout = textMeasurer.measure(label, TextStyle(color = PureWhite, fontSize = 9.sp, fontWeight = FontWeight.Bold))
+                        drawText(labelLayout, topLeft = Offset((boundaryX + 4.dp.toPx()).coerceAtMost((width - labelLayout.size.width).coerceAtLeast(0f)), 2.dp.toPx()))
+                    }
+                }
+            }
 
             // Draw table round markers above the plotted data so they remain visible on O₂ graphs.
             apneaTableSplitLineFractions(durationSeconds, splitSeconds).forEachIndexed { index, splitFraction ->

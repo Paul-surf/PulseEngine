@@ -41,6 +41,13 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
     private val TAG = "ExerciseViewModel"
     private val dateFormatter = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault())
 
+    private val _savedExerciseSummary = MutableStateFlow<ExerciseEntity?>(null)
+    val savedExerciseSummary: StateFlow<ExerciseEntity?> = _savedExerciseSummary.asStateFlow()
+
+    fun dismissExerciseSummary() {
+        _savedExerciseSummary.value = null
+    }
+
     val allExercises: StateFlow<List<ExerciseRecord>> = dao.getAllExercises()
         .map { entities ->
             entities.map { entity ->
@@ -67,6 +74,8 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
                     recoveryHrData = entity.recoveryHrData,
                     recoverySpo2Data = entity.recoverySpo2Data,
                     recoveryDurationSeconds = entity.recoveryDurationSeconds,
+                    breathUpHrData = entity.breathUpHrData,
+                    breathUpSpo2Data = entity.breathUpSpo2Data,
                     apneaTableBreathHoldSplitsSeconds = entity.apneaTableBreathHoldSplitsSeconds,
                     type = entity.exerciseType,
                     isFavorite = entity.isFavorite,
@@ -111,6 +120,8 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
                     recoveryHrData = entity.recoveryHrData,
                     recoverySpo2Data = entity.recoverySpo2Data,
                     recoveryDurationSeconds = entity.recoveryDurationSeconds,
+                    breathUpHrData = entity.breathUpHrData,
+                    breathUpSpo2Data = entity.breathUpSpo2Data,
                     apneaTableBreathHoldSplitsSeconds = entity.apneaTableBreathHoldSplitsSeconds,
                     type = entity.exerciseType,
                     isFavorite = entity.isFavorite,
@@ -235,6 +246,8 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
 
     private val _recoveryHrHistory = MutableStateFlow<List<Int>>(emptyList())
     private val _recoverySpo2History = MutableStateFlow<List<Int>>(emptyList())
+    private val _breathUpHrHistory = MutableStateFlow<List<Int>>(emptyList())
+    private val _breathUpSpo2History = MutableStateFlow<List<Int>>(emptyList())
 
     private val _staBreathHoldStartPromptVisible = MutableStateFlow(false)
     val staBreathHoldStartPromptVisible: StateFlow<Boolean> = _staBreathHoldStartPromptVisible.asStateFlow()
@@ -317,6 +330,8 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
     }
 
     fun startExercise(countdownEnabled: Boolean = true) {
+        _breathUpHrHistory.value = emptyList()
+        _breathUpSpo2History.value = emptyList()
         val selectedType = _selectedType.value
         val breathUpSeconds = if (selectedType == ExerciseType.STA) {
             _breathUpSettingSeconds.value
@@ -548,43 +563,38 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
     }
 
     fun addHeartRate(hr: Int) {
-        if (_exerciseState.value == ExerciseState.RUNNING && hr > 0) {
-            val isStaRecovery = _selectedType.value == ExerciseType.STA && staRecoveryStartElapsedRealtime > 0L
-            val currentList = if (isStaRecovery) _recoveryHrHistory.value else _hrHistory.value
-            if (currentList.isEmpty() || currentList.last() != hr) {
-                if (isStaRecovery) _recoveryHrHistory.value = currentList + hr else _hrHistory.value = currentList + hr
-                
-                // If in STA mode, we need to keep SpO2 list in sync
-                if (_selectedType.value == ExerciseType.STA) {
-                    val currentSpo2List = if (isStaRecovery) _recoverySpo2History.value else _spo2History.value
-                    if (currentSpo2List.isNotEmpty()) {
-                        val lastSpo2 = currentSpo2List.last()
-                        if (isStaRecovery) _recoverySpo2History.value = currentSpo2List + lastSpo2
-                        else _spo2History.value = currentSpo2List + lastSpo2
-                    }
-                }
-            }
+        if (_exerciseState.value == ExerciseState.RUNNING && _selectedType.value != ExerciseType.STA && hr > 0) {
+            val currentList = _hrHistory.value
+            if (currentList.isEmpty() || currentList.last() != hr) _hrHistory.value = currentList + hr
         }
     }
 
     fun addSpO2(spo2: Int) {
-        if (_exerciseState.value == ExerciseState.RUNNING && spo2 > 0) {
-            val isStaRecovery = _selectedType.value == ExerciseType.STA && staRecoveryStartElapsedRealtime > 0L
-            val currentList = if (isStaRecovery) _recoverySpo2History.value else _spo2History.value
-            if (currentList.isEmpty() || currentList.last() != spo2) {
-                if (isStaRecovery) _recoverySpo2History.value = currentList + spo2 else _spo2History.value = currentList + spo2
-                Log.v(TAG, "SP02_SAMPLE_ADDED: value=$spo2 totalSamples=${_spo2History.value.size}")
-                
-                // Keep HR list in sync for STA mode
-                if (_selectedType.value == ExerciseType.STA) {
-                    val currentHrList = if (isStaRecovery) _recoveryHrHistory.value else _hrHistory.value
-                    if (currentHrList.isNotEmpty()) {
-                        val lastHr = currentHrList.last()
-                        if (isStaRecovery) _recoveryHrHistory.value = currentHrList + lastHr
-                        else _hrHistory.value = currentHrList + lastHr
-                    }
+        if (_exerciseState.value == ExerciseState.RUNNING && _selectedType.value != ExerciseType.STA && spo2 > 0) {
+            val currentList = _spo2History.value
+            if (currentList.isEmpty() || currentList.last() != spo2) _spo2History.value = currentList + spo2
+        }
+    }
+
+    fun recordStaSample(heartRate: Int, spo2: Int?) {
+        if (_selectedType.value != ExerciseType.STA) return
+        when (_exerciseState.value) {
+            ExerciseState.BREATH_UP -> {
+                if (heartRate > 0) _breathUpHrHistory.value = _breathUpHrHistory.value + heartRate
+                if (spo2 != null && spo2 in 50..100) _breathUpSpo2History.value = _breathUpSpo2History.value + spo2
+            }
+            ExerciseState.RUNNING -> {
+                val inRecovery = staRecoveryStartElapsedRealtime > 0L
+                if (heartRate > 0) {
+                    if (inRecovery) _recoveryHrHistory.value = _recoveryHrHistory.value + heartRate
+                    else _hrHistory.value = _hrHistory.value + heartRate
+                }
+                if (spo2 != null && spo2 in 50..100) {
+                    if (inRecovery) _recoverySpo2History.value = _recoverySpo2History.value + spo2
+                    else _spo2History.value = _spo2History.value + spo2
                 }
             }
+            else -> Unit
         }
     }
 
@@ -613,17 +623,14 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
         _hrHistory.value = emptyList()
         _spo2History.value = emptyList()
         _staBreathHoldStartPromptVisible.value = false
-        if (currentHeartRate > 0) addHeartRate(currentHeartRate)
-        currentSpO2?.let(::addSpO2)
+        recordStaSample(currentHeartRate, currentSpO2)
     }
 
     fun stopStaBreathHold(currentHeartRate: Int = 0, currentSpO2: Int? = null) {
         if (_exerciseState.value != ExerciseState.RUNNING || _selectedType.value != ExerciseType.STA || staRecoveryStartElapsedRealtime > 0L) return
-        if (currentHeartRate > 0) addHeartRate(currentHeartRate)
-        currentSpO2?.let(::addSpO2)
+        recordStaSample(currentHeartRate, currentSpO2)
         finishStaBreathHold(SystemClock.elapsedRealtime())
-        if (currentHeartRate > 0) addHeartRate(currentHeartRate)
-        currentSpO2?.let(::addSpO2)
+        recordStaSample(currentHeartRate, currentSpO2)
     }
 
     private fun finishStaBreathHold(nowElapsedRealtime: Long) {
@@ -682,6 +689,8 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
     }
 
     fun finalizeExercise(currentHeartRate: Int, currentSpO2: Int?) {
+        if (_exerciseState.value != ExerciseState.FINISHED) return
+        _savedExerciseSummary.value = null
         val nameToSave = if (_exerciseName.value.isBlank()) {
             when(_selectedType.value) {
                 ExerciseType.STANDARD -> "Workout"
@@ -716,9 +725,12 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
             recoveryHrData = if (_selectedType.value == ExerciseType.STA) _recoveryHrHistory.value.toList() else emptyList(),
             recoverySpo2Data = if (_selectedType.value == ExerciseType.STA) _recoverySpo2History.value.toList() else emptyList(),
             recoveryDuration = if (_selectedType.value == ExerciseType.STA) staRecoveryDurationSeconds else 0L,
+            breathUpHrData = if (_selectedType.value == ExerciseType.STA) _breathUpHrHistory.value.toList() else emptyList(),
+            breathUpSpo2Data = if (_selectedType.value == ExerciseType.STA) _breathUpSpo2History.value.toList() else emptyList(),
             apneaTableBreathHoldSplitsSeconds = if (isApneaTableType(_selectedType.value)) {
                 _apneaTableBreathHoldSplitsSeconds.value.toList()
-            } else emptyList()
+            } else emptyList(),
+            onSaved = { saved -> _savedExerciseSummary.value = saved }
         )
         _exerciseState.value = ExerciseState.IDLE
         _exerciseName.value = ""
@@ -727,6 +739,8 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
         _spo2History.value = emptyList()
         _recoveryHrHistory.value = emptyList()
         _recoverySpo2History.value = emptyList()
+        _breathUpHrHistory.value = emptyList()
+        _breathUpSpo2History.value = emptyList()
         _apneaTableBreathHoldSplitsSeconds.value = emptyList()
     }
 
@@ -749,7 +763,10 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
         recoveryHrData: List<Int> = emptyList(),
         recoverySpo2Data: List<Int> = emptyList(),
         recoveryDuration: Long = 0,
-        apneaTableBreathHoldSplitsSeconds: List<Long> = emptyList()
+        breathUpHrData: List<Int> = emptyList(),
+        breathUpSpo2Data: List<Int> = emptyList(),
+        apneaTableBreathHoldSplitsSeconds: List<Long> = emptyList(),
+        onSaved: ((ExerciseEntity) -> Unit)? = null
     ) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
@@ -774,9 +791,12 @@ class ExerciseViewModel(private val dao: ExerciseDao, private val appContext: Co
                 recoveryHrData = recoveryHrData,
                 recoverySpo2Data = recoverySpo2Data,
                 recoveryDurationSeconds = recoveryDuration,
+                breathUpHrData = breathUpHrData,
+                breathUpSpo2Data = breathUpSpo2Data,
                 apneaTableBreathHoldSplitsSeconds = apneaTableBreathHoldSplitsSeconds
             )
-            dao.insertExercise(entity)
+            val insertedId = dao.insertExercise(entity)
+            onSaved?.invoke(entity.copy(id = insertedId.toInt()))
             CloudSyncScheduler.enqueue(appContext)
         }
     }

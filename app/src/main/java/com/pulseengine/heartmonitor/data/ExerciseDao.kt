@@ -27,7 +27,7 @@ interface ExerciseDao {
     fun getFavoriteExercises(): Flow<List<ExerciseEntity>>
 
     @Insert
-    suspend fun insertExercise(exercise: ExerciseEntity)
+    suspend fun insertExercise(exercise: ExerciseEntity): Long
 
     @Query("SELECT * FROM exercises WHERE syncDirty = 1 ORDER BY syncUpdatedAtMillis ASC LIMIT :limit")
     suspend fun getDirtyExercises(limit: Int): List<ExerciseEntity>

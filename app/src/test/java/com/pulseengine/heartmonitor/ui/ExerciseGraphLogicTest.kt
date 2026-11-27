@@ -70,11 +70,11 @@ class ExerciseGraphLogicTest {
     }
 
     @Test
-    fun exerciseSettingsDefaultSimplifiedStaGraphEnabledIsTrue() {
+    fun exerciseSettingsDefaultToSimplifiedHistoryGraphDisplay() {
         val defaultSettings = ExerciseSettings()
-        assertTrue(defaultSettings.simplifiedStaGraphEnabled)
+        assertEquals(HistoryGraphDisplayMode.SIMPLIFIED, defaultSettings.historyGraphDisplayMode)
 
-        val updatedSettings = defaultSettings.copy(simplifiedStaGraphEnabled = false)
-        org.junit.Assert.assertFalse(updatedSettings.simplifiedStaGraphEnabled)
+        val updatedSettings = defaultSettings.copy(historyGraphDisplayMode = HistoryGraphDisplayMode.COMPLEX)
+        assertEquals(HistoryGraphDisplayMode.COMPLEX, updatedSettings.historyGraphDisplayMode)
     }
 }
